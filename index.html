@@ -583,6 +583,7 @@ function renderSheet(){
   bindPicker();
   if (sh.kind === 'sheet' && sh.id === 'actividad') { renderHist(); var q = $('hq'); q.addEventListener('input', function(){ S.hf.q = q.value; renderHist(); }); $('hcuenta').addEventListener('change', function(e){ S.hf.cuenta = e.target.value; renderHist(); }); }
 }
+function colorTipo(t){ return t === 'Gasto' ? '#F87171' : t === 'Ingreso' ? '#4ADE80' : '#94A3B8'; }
 function fechaMov(m){ var p = String(m.fecha).split('/'); return p.length === 3 ? new Date(+p[2], +p[1]-1, +p[0]) : null; }
 function renderHist(){
   var hoy = new Date(); hoy.setHours(0,0,0,0);
@@ -595,23 +596,25 @@ function renderHist(){
     if (q && norm(m.detalle + ' ' + m.nota + ' ' + m.cuenta).indexOf(q) < 0) return false;
     return true; });
   var gas = 0, ing = 0; lista.forEach(function(m){ var v = num(m.efecto); if (isNaN(v)) return; if (m.tipo === 'Gasto') gas += -v; else if (m.tipo === 'Ingreso') ing += v; });
-  $('hsum').innerHTML = '<span class="muted">'+lista.length+' movimientos</span><span>Gastos <b style="color:#FCA5A5">'+fmt(gas)+'</b></span><span>Ingresos <b style="color:#86EFAC">'+fmt(ing)+'</b></span>';
+  $('hsum').innerHTML = '<span class="muted">'+lista.length+' movimientos</span><span>Gastos <b style="color:#F87171">'+fmt(gas)+'</b></span><span>Ingresos <b style="color:#86EFAC">'+fmt(ing)+'</b></span>';
   var html = '', dia = '';
   lista.slice(0, 400).forEach(function(m){
     if (m.fecha !== dia) { dia = m.fecha; html += '<div class="hday">'+esc(m.fecha)+'</div>'; }
-    var v = num(m.efecto), pos = v > 0, pend = /^Por revisar/i.test(m.nota);
-    html += '<div class="irow"><span class="grow"><span style="font-size:14px;font-weight:500">'+esc(m.detalle||'—')+(pend?' <span class="badge" style="height:18px;font-size:10px">Por revisar</span>':'')+'</span><span class="muted" style="font-size:12px">'+esc((m.hora||'')+' · '+m.cuenta+' · '+m.tipo)+'</span></span><span style="font-size:14px;font-weight:600;color:'+(pos?'#86EFAC':'#F1F5F9')+'">'+esc(m.efecto||'')+'</span></div>';
+    var pend = /^Por revisar/i.test(m.nota), colM = colorTipo(m.tipo);
+    html += '<div class="irow"><span class="grow"><span style="font-size:14px;font-weight:500">'+esc(m.detalle||'—')+(pend?' <span class="badge" style="height:18px;font-size:10px">Por revisar</span>':'')+'</span><span class="muted" style="font-size:12px">'+esc((m.hora||'')+' · '+m.cuenta+' · '+m.tipo)+'</span></span><span style="font-size:14px;font-weight:600;color:'+colM+'">'+esc(m.efecto||'')+'</span></div>';
   });
   $('hlist').innerHTML = html || '<span class="muted" style="font-size:14px;display:block;padding:16px 0">No hay movimientos con estos filtros.</span>';
 }
 
 // ── gráfica de evolución ──
-var EVO_COL = function(k){ return k === 'liq' ? partColor('part_liq') : k === 'hapi' ? partColor('part_inv') : '#E2E8F0'; };
+var EVO_COL = function(k){ return k === 'liq' ? partColor('part_liq') : k === 'hapi' ? partColor('part_inv') : '#FBBF24'; };
 function renderEvo(){
   var svg = $('evoSvg'), box = $('evoBox'); if (!svg) return;
   var W = Math.max(280, box.clientWidth), H = 200, PL = 8, PR = 8, PT = 12, PB = 22;
   var k = S.evo.serie, col = EVO_COL(k);
-  ['total','liq','hapi'].forEach(function(id){ var bt = document.querySelector('#evoSerie [data-id="'+id+'"]'); bt.setAttribute('aria-pressed', id === k); });
+  ['total','liq','hapi'].forEach(function(id){ var bt = document.querySelector('#evoSerie [data-id="'+id+'"]'), on = id === k, c = EVO_COL(id);
+    bt.setAttribute('aria-pressed', on); bt.style.background = on ? c : '#0F141C'; bt.style.borderColor = on ? c : '#2A3342'; bt.style.color = on ? '#0B0E13' : c; });
+  ['7','30','90','0'].forEach(function(id){ var bt = document.querySelector('#evoRango [data-id="'+id+'"]'); if (id === S.evo.rango) { bt.style.background = col; bt.style.borderColor = col; } else { bt.style.background = ''; bt.style.borderColor = ''; } });
   ['7','30','90','0'].forEach(function(id){ var bt = document.querySelector('#evoRango [data-id="'+id+'"]'); bt.setAttribute('aria-pressed', id === S.evo.rango); });
   var pts = S.hist.slice();
   if (+S.evo.rango) { var lim = new Date(Date.now() - (+S.evo.rango) * 864e5).toISOString().slice(0,10); pts = pts.filter(function(p){ return p.d >= lim; }); }
@@ -619,7 +622,7 @@ function renderEvo(){
   svg.setAttribute('viewBox', '0 0 '+W+' '+H); svg.setAttribute('width', W);
   if (!pts.length) { svg.innerHTML = ''; $('evoVal').textContent = '—'; $('evoDelta').textContent = ''; $('evoNote').textContent = 'Aún no hay datos'; return; }
   var last = pts[pts.length-1].v, first = pts[0].v, dv = last - first, dp = first ? dv / Math.abs(first) * 100 : 0;
-  $('evoVal').textContent = fmt(last); $('evoVal').style.color = k === 'total' ? '#F1F5F9' : col;
+  $('evoVal').textContent = fmt(last); $('evoVal').style.color = col;
   $('evoDelta').textContent = (pts.length > 1 ? (dv >= 0 ? '+' : '') + fmt(dv).replace('S/ ','S/ ') + ' (' + (dv >= 0 ? '+' : '') + dp.toFixed(2) + ' %) en el periodo' : 'Primer registro');
   $('evoDelta').style.color = pts.length < 2 ? '#94A3B8' : dv >= 0 ? '#86EFAC' : '#FCA5A5';
   $('evoNote').textContent = pts.length < 7 ? 'Se registra un punto por día; la gráfica gana detalle con el tiempo' : (pts.length + ' días');
