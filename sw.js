@@ -1,6 +1,6 @@
 // Patrimonio · service worker: guarda la app para abrirla al instante y sin conexión.
 // Los datos nunca se guardan aquí: vienen del servicio de Apps Script en cada apertura.
-const VERSION = 'patrimonio-v3';
+const VERSION = 'patrimonio-v4';
 const APP = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-180.png', './icons/favicon-48.png'];
 
 self.addEventListener('install', e => {

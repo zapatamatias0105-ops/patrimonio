@@ -266,7 +266,7 @@ var ENT = [
 // Respaldo si no hay conexión (corte del 05/12/2026)
 var SNAP = { corte:'05/12/2026', tc:3.473, subs:{ sip_am:260.02, sip_deb:10, ef:18.70, yape:8.85, bcp_pen:1.49, bcp_usd:1.7365, bbva_pen:0, bbva_usd:0 },
   io:-10.98, ioLinea:1000, ibPen:0, ibUsdS:0, viasPers:0, meta:750,
-  prestamos:[{ nombre:'Luis Javier', monto:75, nota:'Sin interés' },{ nombre:'Madre', monto:33, nota:'Pago de un trámite' }],
+  prestamos:[{ nombre:'Luis Javier', monto:75, prestado:75, nota:'Sin interés', fila:3 },{ nombre:'Madre', monto:33, prestado:33, nota:'Pago de un trámite', fila:4 }], saldados:[],
   hapi:{ total:10086, mine:2835.83, fecha:'04/12', fechaPrecios:'30/11', pos:[['INTU',9.5,271],['NFLX',35,61.45],['ADBE',8.5,226.95],['GOOGL',5,294.88],['NVDA',5.5528,152.5],['MELI',0.51158,1546.82],['ASML',0.5,1324]] } };
 
 // ── utilidades ──
@@ -288,7 +288,7 @@ function $(id){ return document.getElementById(id); }
 var S = {
   data: JSON.parse(JSON.stringify(SNAP)), live:false, updated:null, error:null,
   ex: load('pt-excluidas', []), tkEx: load('pt-hapi-excluidas', []), cu: load('pt-personalizacion', { ent:{}, sub:{} }),
-  mode: load('pt-hapi-modo', 'mine'), editing:false, sheet:null, showPicker:false, hsv:null, revisar:[], recientes:[], movs:[], hist:[], evo: load('pt-evo', { serie:'total', rango:'30' }), hf: { q:'', cuenta:'', tipo:'', periodo:'30' }
+  mode: load('pt-hapi-modo', 'mine'), editing:false, sheet:null, showPicker:false, hsv:null, cobro:null, revisar:[], recientes:[], movs:[], hist:[], evo: load('pt-evo', { serie:'total', rango:'30' }), hf: { q:'', cuenta:'', tipo:'', periodo:'30' }
 };
 if (!S.cu.ent) S.cu.ent = {}; if (!S.cu.sub) S.cu.sub = {};
 var raw = { cuentas:null, prestamos:null, pantalla:null };
@@ -325,10 +325,11 @@ function rebuild(){
     });
   }
   if (raw.prestamos) { ok++;
-    d.prestamos = [];
-    raw.prestamos.slice(1).forEach(function (r) {
+    d.prestamos = []; d.saldados = [];
+    raw.prestamos.slice(1).forEach(function (r, i) {
       if (!r[0] || norm(r[0]) === 'total') return;
-      var pend = num(r[4]); if (pend > 0) d.prestamos.push({ nombre:String(r[0]), monto:pend, nota:String(r[6]||'') });
+      var pend = num(r[4]), it = { nombre:String(r[0]), monto:pend, prestado:num(r[1]), nota:String(r[6]||''), fila:i + 2 };
+      if (pend > 0) d.prestamos.push(it); else d.saldados.push(it);
     });
   }
   if (raw.pantalla) { ok++;
@@ -520,7 +521,7 @@ function update(fromAnim){
 }
 
 // ── paneles ──
-function closeSheet(){ var host = $('overlayHost'); var ov = host.firstChild; if (!ov) return; ov.classList.add('closing'); setTimeout(function(){ host.innerHTML=''; S.sheet=null; S.showPicker=false; S.hsv=null; }, 230); }
+function closeSheet(){ S.cobro = null; var host = $('overlayHost'); var ov = host.firstChild; if (!ov) return; ov.classList.add('closing'); setTimeout(function(){ host.innerHTML=''; S.sheet=null; S.showPicker=false; S.hsv=null; }, 230); }
 function openSheet(kind, id){ S.sheet = { kind:kind, id:id }; S.showPicker = false; S.hsv = null; renderSheet(); }
 function renderSheet(){
   var d = S.data, TC = d.tc, sh = S.sheet; if (!sh) return;
@@ -534,10 +535,32 @@ function renderSheet(){
     foot = 'Considerado: ' + fmt(gIn) + ' de ' + fmt(gFull);
   } else if (sh.kind === 'info') {
     var rows = [];
-    if (sh.id === 'deudores') { title='Me deben'; hint='Préstamos por cobrar'; rows = d.prestamos.map(function(p){ return [p.nombre, p.nota, fmt(p.monto)]; }); foot = 'Total por cobrar: ' + fmt(d.prestamos.reduce(function(a,p){return a+p.monto;},0)); }
+    if (sh.id === 'deudores') { title='Me deben'; hint='Toque «Registrar cobro» cuando le devuelvan';
+      var cob = S.cobro;
+      if (cob) {
+        var p0 = d.prestamos.filter(function(p){ return p.fila === cob.fila; })[0] || { nombre:cob.nombre, monto:0 };
+        var hace = new Date(Date.now() - 45 * 864e5);
+        var cands = S.movs.filter(function(m){ var f = fechaMov(m); return num(m.efecto) > 0 && m.tipo === 'Ingreso' && !/préstamo/i.test(m.detalle + m.nota) && (!f || f >= hace) && m.cuenta !== 'Tarjeta iO'; }).slice(0, 25);
+        title = 'Cobro · ' + p0.nombre; hint = 'Pendiente: ' + fmt(p0.monto) + ' · ¿con qué operación le pagó?';
+        body = '<label class="field">Monto cobrado<input id="cobMonto" type="number" inputmode="decimal" step="0.01" min="0" value="'+p0.monto.toFixed(2)+'"></label>' +
+          '<span class="muted" style="font-size:12px;padding-top:6px">Elija el movimiento con que recibió el dinero:</span>' +
+          (cands.length ? cands.map(function(m){ return '<button class="srow" data-act="cobroMov" data-id="'+m.fila+'" style="background:#1B2330"><span class="grow"><span style="font-size:14px;font-weight:500">'+esc(m.detalle||'—')+'</span><span class="muted" style="font-size:12px">'+esc(m.fecha+' '+(m.hora||'')+' · '+m.cuenta+' · '+m.tipo)+'</span></span><span style="font-size:14px;font-weight:600;color:#4ADE80">'+esc(m.efecto)+'</span></button>'; }).join('')
+            : '<span class="muted" style="font-size:13px">No hay ingresos recientes para enlazar.</span>') +
+          '<button class="srow" data-act="cobroMov" data-id="0" style="background:#10151D;border:1px dashed #2A3342"><span class="grow"><span style="font-size:14px;font-weight:500">Sin movimiento</span><span class="muted" style="font-size:12px">Me pagó en efectivo u otro medio</span></span></button>' +
+          '<button class="srow" data-act="cobroCancel" style="justify-content:center;background:transparent"><span class="muted" style="font-size:13px">Volver</span></button>';
+        foot = '';
+      } else {
+        body = (d.prestamos.length ? d.prestamos.map(function(p){ return '<div class="rv"><div class="between"><span class="grow"><span style="font-size:15px;font-weight:500">'+esc(p.nombre)+'</span><span class="muted" style="font-size:12px">'+esc(p.nota)+'</span></span><span style="font-size:15px;font-weight:600;color:'+partColor('part_cob')+'">'+fmt(p.monto)+'</span></div><div class="acts"><button class="pri" data-act="cobroOpen" data-id="'+p.fila+'">Registrar cobro</button></div></div>'; }).join('')
+          : '<span class="muted" style="font-size:14px">Nadie le debe dinero.</span>') +
+          (d.saldados.length ? '<div class="hday">Saldados</div>' + d.saldados.map(function(p){ return '<div class="irow"><span class="grow"><span style="font-size:14px;font-weight:500">'+esc(p.nombre)+'</span><span class="muted" style="font-size:12px">'+esc(p.nota)+'</span></span><span style="font-size:13px;color:#94A3B8">'+fmt(p.prestado)+'</span></div>'; }).join('') : '');
+        foot = 'Total por cobrar: ' + fmt(d.prestamos.reduce(function(a,p){return a+p.monto;},0));
+      }
+      rows = null;
+    }
+    if (sh.id === 'deudores_old') { title='Me deben'; hint='Préstamos por cobrar'; rows = d.prestamos.map(function(p){ return [p.nombre, p.nota, fmt(p.monto)]; }); foot = 'Total por cobrar: ' + fmt(d.prestamos.reduce(function(a,p){return a+p.monto;},0)); }
     if (sh.id === 'io') { title='Tarjeta iO'; hint='Línea de crédito'; rows = [['Línea total','',fmt(d.ioLinea)],['Deuda actual','Por pagar',fmt(d.io)],['Disponible','',fmt(d.ioLinea + d.io)]]; foot = 'Uso de la línea: ' + (Math.abs(d.io)/d.ioLinea*100).toFixed(1) + ' %'; }
     if (sh.id === 'vias') { title='Interbank · Caja VIAS'; hint='Fondos del capítulo'; rows = [['Cuenta simple soles','',fmt(d.ibPen)],['Cuenta simple dólares','',usd(d.ibUsdS/TC)]]; foot = 'No forma parte de su patrimonio.'; }
-    body = rows.map(function(r){ return '<div class="irow"><span class="grow"><span style="font-size:15px;font-weight:500">'+esc(r[0])+'</span><span class="muted" style="font-size:12px">'+esc(r[1])+'</span></span><span style="font-size:15px;font-weight:600">'+esc(r[2])+'</span></div>'; }).join('');
+    if (rows) body = rows.map(function(r){ return '<div class="irow"><span class="grow"><span style="font-size:15px;font-weight:500">'+esc(r[0])+'</span><span class="muted" style="font-size:12px">'+esc(r[1])+'</span></span><span style="font-size:15px;font-weight:600">'+esc(r[2])+'</span></div>'; }).join('');
   } else if (sh.kind === 'sheet' && sh.id === 'revisar') {
     title = 'Por revisar'; hint = 'Confirme cada caso con un toque';
     body = S.revisar.length ? S.revisar.map(function(m){
@@ -678,6 +701,14 @@ document.addEventListener('click', function(ev){
   else if (act === 'info') openSheet('info', id);
   else if (act === 'sheet') openSheet('sheet', id);
   else if (act === 'resolver') resolver(id, b.dataset.op, b);
+  else if (act === 'cobroOpen') { S.cobro = { fila: +id }; renderSheet(); }
+  else if (act === 'cobroCancel') { S.cobro = null; renderSheet(); }
+  else if (act === 'cobroMov') {
+    var monto = parseFloat(($('cobMonto') || {}).value);
+    if (!(monto > 0)) { $('cobMonto').focus(); return; }
+    b.disabled = true; b.style.opacity = .5;
+    post({ accion:'cobro', prestamo: S.cobro.fila, monto: monto, mov: +id || null }).then(function(r){ S.cobro = null; return cargar().then(function(){ renderSheet(); }); }).catch(function(){ b.disabled = false; b.style.opacity = 1; });
+  }
   else if (act === 'evoSerie') { S.evo.serie = id; saveLocal('pt-evo', S.evo); renderEvo(); }
   else if (act === 'evoRango') { S.evo.rango = id; saveLocal('pt-evo', S.evo); renderEvo(); }
   else if (act === 'hf') { S.hf[b.dataset.grp] = id; b.parentNode.querySelectorAll('button').forEach(function(x){ x.setAttribute('aria-pressed', x === b); }); renderHist(); }
