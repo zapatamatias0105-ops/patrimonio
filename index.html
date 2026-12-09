@@ -638,6 +638,7 @@ function diasDesde(v){ var p = String(v||'').split('/'); if (p.length !== 3) ret
 function diasTag(n){ if (n == null) return ''; return '<span class="dias'+(n > 30 ? ' vieja' : '')+'">'+(n === 0 ? 'hoy' : n === 1 ? 'hace 1 día' : 'hace '+n+' días')+'</span>'; }
 function movPorFila(f){ return S.movs.filter(function(m){ return m.fila === +f; })[0]; }
 function pctA(x){ return x.toFixed(1) + ' %'; }
+function estadoIO(){ var d = S.data, c = d.ioCiclo || {}; return Math.max(0, Math.round((Math.abs(Math.min(0, d.io)) - (isNaN(c.consumo) ? 0 : c.consumo)) * 100) / 100); }
 function renderAlertas(){
   var box = $('alertas'); if (!box) return; var d = S.data, A = [];
   var c = d.ioCiclo, linea = d.ioLinea || 1000;
@@ -647,7 +648,8 @@ function renderAlertas(){
     else if (pc >= 20) A.push([2, '<b>Tarjeta iO al ' + pctA(pc) + '.</b> Conviene moderar las compras con tarjeta hasta el corte' + per + '.']);
     else if (pc >= 10) A.push([1, 'Consumo con la tarjeta iO: <b>' + pctA(pc) + '</b> de la línea en este ciclo' + per + '.']); }
   var h = new Date(); h.setHours(0,0,0,0); var lim = new Date(h.getFullYear(), h.getMonth() + (h.getDate() > 12 ? 1 : 0), 12), faltan = Math.round((lim - h) / 864e5);
-  if (d.io < -0.009 && faltan <= 7) A.push([faltan <= 2 ? 4 : 3, '<b>' + (faltan === 0 ? 'Hoy vence' : faltan === 1 ? 'Mañana vence' : 'En ' + faltan + ' días vence') + ' el pago de su tarjeta iO</b> (12/' + String(lim.getMonth()+1).padStart(2,'0') + '). Deuda actual: ' + fmt(Math.abs(d.io)) + '.']);
+  var est = estadoIO();
+  if (est > 0.009 && faltan <= 7) A.push([faltan <= 2 ? 4 : 3, '<b>' + (faltan === 0 ? 'Hoy vence' : faltan === 1 ? 'Mañana vence' : 'En ' + faltan + ' días vence') + ' el pago de su tarjeta iO</b> (12/' + String(lim.getMonth()+1).padStart(2,'0') + '). Queda por pagar del estado de cuenta: ' + fmt(est) + '.']);
   (d.prestamos || []).filter(function(p){ return p.dias != null && p.dias > 30; }).forEach(function(p){ A.push([2, '<b>' + esc(p.nombre) + '</b> le debe ' + fmt(p.monto) + ' desde hace ' + p.dias + ' días.']); });
   A.sort(function(a, b){ return b[0] - a[0]; });
   box.innerHTML = A.map(function(a){ return '<div class="alert l' + a[0] + '" role="' + (a[0] >= 3 ? 'alert' : 'status') + '"><span class="ic"></span><span>' + a[1] + '</span></div>'; }).join('');
@@ -668,7 +670,7 @@ function hojaIO(){
   var fila = function(a, b, v, col){ return '<div class="irow"><span class="grow"><span style="font-size:14px;font-weight:500">'+a+'</span>'+(b?'<span class="muted" style="font-size:12px">'+b+'</span>':'')+'</span><span style="font-size:14px;font-weight:600'+(col?';color:'+col:'')+'">'+v+'</span></div>'; };
   var b = fila('Deuda actual', 'Uso de la línea ' + (Math.abs(d.io)/L*100).toFixed(1) + ' % · disponible ' + fmt(L + d.io), fmt(d.io), '#FCA5A5') +
     (consumo != null ? fila('Consumo del ciclo', (c.periodo || cur.txt) + ' · ' + (consumo/L*100).toFixed(1) + ' % de la línea' + (c.previo > 0 ? ' · incluye ' + fmt(c.previo) + ' anteriores al registro' : ''), fmt(consumo)) : '') +
-    fila('Fechas', 'Corte el 25 · pago hasta el 12', 'Próximo pago ' + String(lim.getDate()).padStart(2,'0') + '/' + String(lim.getMonth()+1).padStart(2,'0')) +
+    fila('Estado de cuenta (vence ' + String(lim.getDate()).padStart(2,'0') + '/' + String(lim.getMonth()+1).padStart(2,'0') + ')', 'Corte el 25 · pago hasta el 12 · lo comprado en este ciclo se paga el 12 del mes siguiente', estadoIO() > 0.009 ? 'Pendiente ' + fmt(estadoIO()) : 'Pagado ✓', estadoIO() > 0.009 ? '#FCA5A5' : '#86EFAC') +
     '<div class="hday">Movimientos de la tarjeta</div><div class="chips">' + chip('ciclo','0','Ciclo actual') + chip('ciclo','1','Ciclo anterior') + chip('ciclo','todo','Todo') + '</div>' +
     '<div class="chips">' + chip('tipo','','Todo') + chip('tipo','c','Compras') + chip('tipo','p','Pagos y abonos') + '</div>' +
     '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:13px;padding:4px 0"><span class="muted">' + (rango ? 'Ciclo ' + rango.txt : 'Todo el registro') + '</span><span>Compras <b style="color:#F87171">' + fmt(compras) + '</b></span><span>Pagos y abonos <b style="color:#86EFAC">' + fmt(pagos) + '</b></span></div>';

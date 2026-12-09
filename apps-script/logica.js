@@ -237,14 +237,16 @@ function aviso_(ss, nivel, asunto, cuerpo) {
   const tema = String(kv.aviso_ntfy || '').trim();
   if (tema) {
     try {
-      UrlFetchApp.fetch('https://ntfy.sh/' + encodeURIComponent(tema), {
-        method: 'post', muteHttpExceptions: true, payload: Utilities.newBlob(cuerpo.replace(/^Señor:\s*/, '')).getBytes(),
+      const r = UrlFetchApp.fetch('https://ntfy.sh/' + encodeURIComponent(tema), {
+        method: 'post', muteHttpExceptions: true, contentType: 'text/plain; charset=utf-8',
+        payload: cuerpo.replace(/^Señor:\s*/, '').replace(/\n*J\.A\.R\.V\.I\.S\..*$/s, '').trim(),
         headers: { Title: '=?UTF-8?B?' + Utilities.base64Encode(asunto, Utilities.Charset.UTF_8) + '?=',
                    Priority: String([2, 3, 4, 5][Math.max(0, Math.min(3, nivel - 1))]),
                    Tags: ['information_source', 'warning', 'rotating_light', 'rotating_light'][Math.max(0, Math.min(3, nivel - 1))],
                    Click: kv.aviso_click || 'https://zapatamatias0105-ops.github.io/patrimonio/' }
       });
-    } catch (e) { console.log('ntfy: ' + e.message); }
+      setClave_(ss, 'aviso_ultimo', r.getResponseCode() + ' · ' + Utilities.formatDate(new Date(), LC.ZONA, 'dd/MM HH:mm') + ' · ' + String(r.getContentText()).slice(0, 120));
+    } catch (e) { console.log('ntfy: ' + e.message); setClave_(ss, 'aviso_ultimo', 'error · ' + e.message.slice(0, 120)); }
   }
   const para = Session.getEffectiveUser().getEmail();
   if (!para) return;
@@ -335,11 +337,13 @@ function alertas_(ss) {
   let deuda = 0;
   ss.getSheetByName('Cuentas al día').getRange('A2:D14').getValues().forEach(r => { if (String(r[0]).toLowerCase().indexOf('tarjeta io') === 0) deuda = -Number(r[3]) || 0; });
   const dias = Math.ceil((c.pago - hoy) / 864e5);
-  if (deuda > 0.009 && para && (dias === 3 || dias === 0)) {
+  const estado = Math.max(0, Math.round((deuda - consumo) * 100) / 100);   // lo que queda del estado de cuenta anterior
+  setClave_(ss, 'io_estado_pendiente', estado);
+  if (estado > 0.009 && para && (dias === 3 || dias === 0)) {
     const kp = 'io_pago_' + fechaLima_(c.pago, 'yyyyMMdd') + '_' + dias;
     if (!props.getProperty(kp)) {
       aviso_(ss, dias === 0 ? 4 : 3, (dias === 0 ? 'Hoy vence' : 'En 3 días vence') + ' el pago de su tarjeta iO',
-        'Señor:\n\nLa deuda actual de su tarjeta iO es S/ ' + deuda.toFixed(2) + '. La fecha límite de pago es el ' + fechaLima_(c.pago, 'dd/MM') + '.\n\nJ.A.R.V.I.S. · App Patrimonio');
+        'Señor:\n\nDel estado de cuenta de su tarjeta iO queda por pagar S/ ' + estado.toFixed(2) + ' (deuda total S/ ' + deuda.toFixed(2) + '). La fecha límite de pago es el ' + fechaLima_(c.pago, 'dd/MM') + '.\n\nJ.A.R.V.I.S. · App Patrimonio');
       props.setProperty(kp, '1');
     }
   }
@@ -1031,7 +1035,7 @@ function json_(o) {
 }
 
 return {
-  version: '2026-12-09.3',
+  version: '2026-12-09.4',
   doPost: doPost_,
   doGet: doGet_,
   procesarTodo: procesarTodo_,
