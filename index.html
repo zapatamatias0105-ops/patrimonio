@@ -220,7 +220,7 @@ button{font:inherit;color:inherit;cursor:pointer;border:none;background:none;pad
 
   <div class="bottom">
     <button class="tile" data-act="info" data-id="deudores"><span style="font-size:15px;font-weight:600">Me deben</span><span id="cobT" class="tv" style="font-size:15px;font-weight:700"></span><span id="cobS" class="tsub"></span></button>
-    <button class="tile" data-act="info" data-id="io"><span style="font-size:15px;font-weight:600">Deuda iO</span><span id="ioT" class="tv" style="font-size:15px;font-weight:700;color:#FCA5A5"></span><span id="ioS" class="tsub"></span></button>
+    <button class="tile" data-act="sheet" data-id="io"><span style="font-size:15px;font-weight:600">Deuda iO</span><span id="ioT" class="tv" style="font-size:15px;font-weight:700;color:#FCA5A5"></span><span id="ioS" class="tsub"></span></button>
     <button class="tile" data-act="sheet" data-id="revisar"><span class="row" style="gap:8px;font-size:15px;font-weight:600">Por revisar <span id="revN" class="badge">0</span></span><span id="revS" class="tsub">Movimientos que el lector no pudo decidir</span></button>
     <button class="tile" data-act="sheet" data-id="actividad"><span style="font-size:15px;font-weight:600">Historial</span><span id="actS" class="tsub">Todos sus movimientos, con filtros</span></button>
 
@@ -308,7 +308,7 @@ function $(id){ return document.getElementById(id); }
 var S = {
   data: JSON.parse(JSON.stringify(SNAP)), live:false, updated:null, error:null,
   ex: load('pt-excluidas', []), tkEx: load('pt-hapi-excluidas', []), cu: load('pt-personalizacion', { ent:{}, sub:{} }),
-  mode: load('pt-hapi-modo', 'mine'), editing:false, sheet:null, showPicker:false, hsv:null, cobro:null, revisar:[], recientes:[], movs:[], hist:[], evo: load('pt-evo', { serie:'total', rango:'30' }), hf: { q:'', cuenta:'', tipo:'', periodo:'30' }
+  mode: load('pt-hapi-modo', 'mine'), editing:false, sheet:null, showPicker:false, hsv:null, cobro:null, revisar:[], recientes:[], movs:[], hist:[], evo: load('pt-evo', { serie:'total', rango:'30' }), hf: { q:'', cuenta:'', tipo:'', periodo:'30' }, iof: { ciclo:'0', tipo:'' }
 };
 if (!S.cu.ent) S.cu.ent = {}; if (!S.cu.sub) S.cu.sub = {};
 var raw = { cuentas:null, prestamos:null, pantalla:null };
@@ -366,7 +366,7 @@ function rebuild(){
     if (!isNaN(num(kv.io_linea))) d.ioLinea = num(kv.io_linea);
     if (!isNaN(num(kv.meta))) d.meta = num(kv.meta);
     if (pos.length) d.hapi.pos = pos;
-    d.ioCiclo = { consumo: num(kv.io_consumo_ciclo), periodo: kv.io_ciclo ? String(kv.io_ciclo) : '', pago: kv.io_pago_limite ? String(kv.io_pago_limite) : '' };
+    d.ioCiclo = { previo: num(kv.io_consumo_previo), consumo: num(kv.io_consumo_ciclo), periodo: kv.io_ciclo ? String(kv.io_ciclo) : '', pago: kv.io_pago_limite ? String(kv.io_pago_limite) : '' };
   }
   // Los fondos VIAS que estén en sus cuentas se restan de Yape (donde suelen estar)
   d.subs.yape = (d.subs.yape || 0) - (d.viasPers || 0);
@@ -585,6 +585,7 @@ function renderSheet(){
     if (sh.id === 'io') { title='Tarjeta iO'; hint='Línea de crédito'; rows = [['Línea total','',fmt(d.ioLinea)],['Deuda actual','Por pagar',fmt(d.io)],['Disponible','',fmt(d.ioLinea + d.io)]]; foot = 'Uso de la línea: ' + (Math.abs(d.io)/d.ioLinea*100).toFixed(1) + ' %'; }
     if (sh.id === 'vias') { title='Interbank · Caja VIAS'; hint='Fondos del capítulo'; rows = [['Cuenta simple soles','',fmt(d.ibPen)],['Cuenta simple dólares','',usd(d.ibUsdS/TC)]]; foot = 'No forma parte de su patrimonio.'; }
     if (rows) body = rows.map(function(r){ return '<div class="irow"><span class="grow"><span style="font-size:15px;font-weight:500">'+esc(r[0])+'</span><span class="muted" style="font-size:12px">'+esc(r[1])+'</span></span><span style="font-size:15px;font-weight:600">'+esc(r[2])+'</span></div>'; }).join('');
+  } else if (sh.kind === 'sheet' && sh.id === 'io') { var o3 = hojaIO(); title = o3.t; hint = o3.h; body = o3.b; foot = '';
   } else if (sh.kind === 'sheet' && sh.id === 'revisar') {
     title = 'Por revisar'; hint = 'Confirme cada caso con un toque';
     body = S.revisar.length ? S.revisar.map(function(m){
@@ -651,6 +652,34 @@ function renderAlertas(){
   A.sort(function(a, b){ return b[0] - a[0]; });
   box.innerHTML = A.map(function(a){ return '<div class="alert l' + a[0] + '" role="' + (a[0] >= 3 ? 'alert' : 'status') + '"><span class="ic"></span><span>' + a[1] + '</span></div>'; }).join('');
 }
+function cicloDe(off){ var h = new Date(); h.setHours(0,0,0,0); var y = h.getFullYear(), m = h.getMonth() + (h.getDate() > 25 ? 1 : 0) - off;
+  return { ini: new Date(y, m - 1, 26), fin: new Date(y, m, 25), txt: '26/' + String(new Date(y, m - 1, 1).getMonth()+1).padStart(2,'0') + ' – 25/' + String(new Date(y, m, 1).getMonth()+1).padStart(2,'0') }; }
+function hojaIO(){
+  var d = S.data, L = d.ioLinea || 1000, c = d.ioCiclo || {}, f = S.iof, cur = cicloDe(0);
+  var lista = S.movs.filter(function(m){ return m.cuenta === 'Tarjeta iO'; });
+  var rango = f.ciclo === 'todo' ? null : cicloDe(+f.ciclo);
+  if (rango) lista = lista.filter(function(m){ var x = fechaMov(m); return x && x >= rango.ini && x <= rango.fin; });
+  var esCompra = function(m){ return m.tipo === 'Gasto' && num(m.efecto) < 0; }, esPago = function(m){ return !esCompra(m) && num(m.efecto) > 0; };
+  var compras = lista.filter(esCompra).reduce(function(a,m){ return a - num(m.efecto); }, 0), pagos = lista.filter(esPago).reduce(function(a,m){ return a + num(m.efecto); }, 0);
+  if (f.tipo === 'c') lista = lista.filter(esCompra); else if (f.tipo === 'p') lista = lista.filter(esPago);
+  var consumo = !isNaN(c.consumo) ? c.consumo : null, h = new Date(); h.setHours(0,0,0,0);
+  var lim = new Date(h.getFullYear(), h.getMonth() + (h.getDate() > 12 ? 1 : 0), 12);
+  var chip = function(grp, id, txt){ return '<button data-act="iof" data-grp="'+grp+'" data-id="'+id+'" aria-pressed="'+(f[grp]===id)+'">'+txt+'</button>'; };
+  var fila = function(a, b, v, col){ return '<div class="irow"><span class="grow"><span style="font-size:14px;font-weight:500">'+a+'</span>'+(b?'<span class="muted" style="font-size:12px">'+b+'</span>':'')+'</span><span style="font-size:14px;font-weight:600'+(col?';color:'+col:'')+'">'+v+'</span></div>'; };
+  var b = fila('Deuda actual', 'Uso de la línea ' + (Math.abs(d.io)/L*100).toFixed(1) + ' % · disponible ' + fmt(L + d.io), fmt(d.io), '#FCA5A5') +
+    (consumo != null ? fila('Consumo del ciclo', (c.periodo || cur.txt) + ' · ' + (consumo/L*100).toFixed(1) + ' % de la línea' + (c.previo > 0 ? ' · incluye ' + fmt(c.previo) + ' anteriores al registro' : ''), fmt(consumo)) : '') +
+    fila('Fechas', 'Corte el 25 · pago hasta el 12', 'Próximo pago ' + String(lim.getDate()).padStart(2,'0') + '/' + String(lim.getMonth()+1).padStart(2,'0')) +
+    '<div class="hday">Movimientos de la tarjeta</div><div class="chips">' + chip('ciclo','0','Ciclo actual') + chip('ciclo','1','Ciclo anterior') + chip('ciclo','todo','Todo') + '</div>' +
+    '<div class="chips">' + chip('tipo','','Todo') + chip('tipo','c','Compras') + chip('tipo','p','Pagos y abonos') + '</div>' +
+    '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:13px;padding:4px 0"><span class="muted">' + (rango ? 'Ciclo ' + rango.txt : 'Todo el registro') + '</span><span>Compras <b style="color:#F87171">' + fmt(compras) + '</b></span><span>Pagos y abonos <b style="color:#86EFAC">' + fmt(pagos) + '</b></span></div>';
+  var dia = '';
+  b += lista.map(function(m){ var x = ''; if (m.fecha !== dia) { dia = m.fecha; x = '<div class="hday">'+esc(m.fecha)+'</div>'; }
+    var v = num(m.efecto), col = v < 0 ? '#F87171' : '#86EFAC', et = esCompra(m) ? 'Compra' : /pago/i.test(m.detalle + m.nota) ? 'Pago' : m.tipo === 'Ingreso' ? 'Abono / cashback' : m.tipo;
+    return x + '<div class="irow tap" role="button" tabindex="0" data-act="mov" data-id="'+m.fila+'"><span class="grow"><span style="font-size:14px;font-weight:500">'+esc(m.detalle||'—')+'</span><span class="muted" style="font-size:12px">'+esc((m.hora||'')+' · '+et)+'</span></span><span style="font-size:14px;font-weight:600;color:'+col+'">'+esc(m.efecto||'')+'</span></div>'; }).join('') ||
+    '<span class="muted" style="font-size:14px;display:block;padding:12px 0">Sin movimientos en este periodo.</span>';
+  if (rango && rango.ini < new Date(2026, 11, 6)) b += '<span class="muted" style="font-size:11px;padding-top:8px">El registro automático empezó el 06/12/2026; las compras anteriores de este ciclo no figuran en la lista.</span>';
+  return { t: 'Tarjeta iO', h: 'Línea ' + fmt(L), b: b };
+}
 function esOrigenIB(m){ return /^Interbank/.test(m.cuenta) && /¿de dónde vino este Plin\?/.test(m.nota); }
 function botonesOrigen(f){ return [['yape','Desde mi Yape',1],['bcp','Desde mi BCP'],['sip','Desde mi Sip'],['bbva','Desde mi BBVA'],['tercero','Lo pagó otra persona']].map(function(o){ return '<button'+(o[2]?' class="pri"':'')+' data-act="origen" data-id="'+f+'" data-o="'+o[0]+'">'+o[1]+'</button>'; }).join(''); }
 function sugerencia(m){
@@ -672,7 +701,7 @@ function hojaMov(fila){
       (lista.length ? lista.map(function(p){ return opt(S.movSub === 'cobro' ? 'mvCobro' : 'mvPago', p.fila, esc(p.nombre.replace(/\s*\(usted le debe\)/i,'')), 'Pendiente ' + fmt(p.monto)); }).join('') : '<span class="muted" style="font-size:13px">No hay pendientes.</span>') + volver('movSub');
     return { t: S.movSub === 'cobro' ? 'Cobro de préstamo' : 'Pago de deuda suya', h: t + ' · ' + (m.efecto||''), b: b };
   }
-  var hist = S.sheet.from === 'actividad';
+  var hist = !!S.sheet.from;
   if (sale) {
     b = opt('movDiv', 0, 'Dividir con amigos', 'Registre la parte de cada uno: lo pendiente queda como préstamo y lo ya pagado reduce su gasto') +
       ((d.debo||[]).length ? opt('movSubSet', 'pago', 'Pago de una deuda suya', 'No es gasto nuevo: salda lo que usted debía') : '') +
@@ -836,7 +865,7 @@ document.addEventListener('click', function(ev){
     post({ accion:'cobro', prestamo: S.cobro.fila, monto: monto, mov: +id || null }).then(function(r){ S.cobro = null; return cargar().then(function(){ renderSheet(); }); }).catch(function(){ b.disabled = false; b.style.opacity = 1; });
   }
   else if (act === 'mov') { S.movSub = null; S.div = null; S.sheet = { kind:'mov', id:+id, from: S.sheet && S.sheet.kind === 'sheet' ? S.sheet.id : null }; S.showPicker = false; renderSheet(); }
-  else if (act === 'movBack') { S.movSub = null; openSheet('sheet', 'actividad'); }
+  else if (act === 'movBack') { S.movSub = null; openSheet('sheet', S.sheet.from || 'actividad'); }
   else if (act === 'movSub') { S.movSub = null; renderSheet(); }
   else if (act === 'movSubSet') { S.movSub = id; renderSheet(); }
   else if (act === 'movDiv') { S.movSub = 'dividir'; S.div = { partes:[{ nombre:'', monto:'', estado:'debe' }] }; renderSheet(); }
@@ -864,6 +893,7 @@ document.addEventListener('click', function(ev){
   else if (act === 'pagoBack') { S.pago = null; renderSheet(); }
   else if (act === 'pagoMov') { var pm = parseFloat(($('pgMonto')||{}).value); if (!(pm > 0)) return;
     enviar(b, { accion:'pagoDeuda', prestamo:S.pago.fila, monto:pm, mov:+id || null }, function(){ S.pago = null; }); }
+  else if (act === 'iof') { S.iof[b.dataset.grp] = id; renderSheet(); }
   else if (act === 'origen') { enviar(b, { accion:'origen', fila:+id, origen:b.dataset.o }, function(){ if (S.sheet && S.sheet.kind === 'mov') { S.sheet = S.sheet.from ? { kind:'sheet', id:S.sheet.from } : null; } }); }
   else if (act === 'sugCobro' || act === 'sugPago') {
     enviar(b, { accion: act === 'sugCobro' ? 'cobro' : 'pagoDeuda', prestamo:+b.dataset.p, monto:+b.dataset.m, mov:+id }); }

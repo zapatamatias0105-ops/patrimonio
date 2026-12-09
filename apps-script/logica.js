@@ -299,9 +299,12 @@ function alertas_(ss) {
   if (n > 1) mov.getRange(2, 1, n - 1, 7).getValues().forEach(r => {
     if (r[2] === 'Tarjeta iO' && r[3] === 'Gasto' && Number(r[6]) < 0 && r[0] instanceof Date && r[0] >= c.ini && r[0] <= c.fin) consumo += -Number(r[6]);
   });
-  consumo = Math.round(consumo * 100) / 100;
+  // Compras del ciclo anteriores al inicio del registro automático (06/12/2026), estimadas en la hoja
+  const previo = Number(kv['io_previo_' + c.id]) || 0;
+  consumo = Math.round((consumo + previo) * 100) / 100;
   const pct = consumo / linea * 100;
   setClave_(ss, 'io_consumo_ciclo', consumo);
+  setClave_(ss, 'io_consumo_previo', previo);
   setClave_(ss, 'io_ciclo', fechaLima_(c.ini, 'dd/MM') + ' – ' + fechaLima_(c.fin, 'dd/MM'));
   setClave_(ss, 'io_pago_limite', fechaLima_(c.pago, 'dd/MM'));
   setClave_(ss, 'io_corte', IO.CORTE);
