@@ -254,6 +254,26 @@ function aviso_(ss, nivel, asunto, cuerpo) {
   ss.getSheetByName('Pantalla').getRange('A1:B40').getValues().forEach(r => { if (r[0]) kv[String(r[0]).trim()] = r[1]; });
   // Vía principal: webhook de MacroDroid en el propio celular (ntfy.sh limita a los servidores de Google)
   const hook = String(kv.aviso_macrodroid || '').trim();
+  const tg = String(kv.aviso_telegram || '').trim();
+  if (tg) {
+    // Bot de Telegram: el chat se descubre solo con el primer mensaje que usted le envíe al bot
+    try {
+      let chat = String(kv.aviso_telegram_chat || '').trim();
+      if (!chat) {
+        const u = JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + tg + '/getUpdates', { muteHttpExceptions: true }).getContentText());
+        const m = (u.result || []).map(x => x.message || x.edited_message).filter(Boolean).pop();
+        if (m) { chat = String(m.chat.id); setClave_(ss, 'aviso_telegram_chat', chat); }
+      }
+      if (chat) {
+        const ico = ['ℹ️', '⚠️', '🟠', '🚨'][Math.max(0, Math.min(3, nivel - 1))];
+        const r = UrlFetchApp.fetch('https://api.telegram.org/bot' + tg + '/sendMessage', {
+          method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+          payload: JSON.stringify({ chat_id: chat, text: ico + ' ' + asunto + '\n\n' + cuerpo.replace(/^Señor:\s*/, '').replace(/\n*J\.A\.R\.V\.I\.S\..*$/s, '').trim(), disable_notification: nivel <= 1 })
+        });
+        setClave_(ss, 'aviso_ultimo', 'Telegram ' + r.getResponseCode() + ' · ' + Utilities.formatDate(new Date(), LC.ZONA, 'dd/MM HH:mm'));
+      } else setClave_(ss, 'aviso_ultimo', 'Telegram: falta que usted le escriba al bot');
+    } catch (e) { setClave_(ss, 'aviso_ultimo', 'Telegram error · ' + e.message.slice(0, 100)); }
+  }
   const texto = cuerpo.replace(/^Señor:\s*/, '').replace(/\n*J\.A\.R\.V\.I\.S\..*$/s, '').replace(/\s+/g, ' ').trim();
   if (hook) {
     try {
@@ -262,7 +282,7 @@ function aviso_(ss, nivel, asunto, cuerpo) {
       setClave_(ss, 'aviso_ultimo', 'MacroDroid ' + r.getResponseCode() + ' · ' + Utilities.formatDate(new Date(), LC.ZONA, 'dd/MM HH:mm') + ' · ' + String(r.getContentText()).slice(0, 80));
     } catch (e) { setClave_(ss, 'aviso_ultimo', 'MacroDroid error · ' + e.message.slice(0, 120)); }
   }
-  const tema = hook ? '' : String(kv.aviso_ntfy || '').trim();
+  const tema = (hook || tg) ? '' : String(kv.aviso_ntfy || '').trim();
   if (tema) {
     try {
       const r = UrlFetchApp.fetch('https://ntfy.sh/' + encodeURIComponent(tema), {
@@ -342,7 +362,7 @@ function alertas_(ss) {
   const props = PropertiesService.getScriptProperties();
   // Prueba automática la primera vez que se configura el tema de avisos del celular
   const tema = String(kv.aviso_ntfy || '').trim();
-  const destino = String(kv.aviso_macrodroid || '').trim() || tema;
+  const destino = String(kv.aviso_telegram || '').trim() || String(kv.aviso_macrodroid || '').trim() || tema;
   const firma = destino + '|' + String(kv.aviso_prueba || '');
   if (destino && props.getProperty('ntfy_probado') !== firma) {
     aviso_(ss, 3, 'Prueba de avisos · J.A.R.V.I.S.', 'Señor:\n\nLos avisos del celular funcionan. A partir de ahora las alertas de su tarjeta, pagos y préstamos llegarán también aquí.\n\nJ.A.R.V.I.S.');
@@ -1065,7 +1085,7 @@ function json_(o) {
 }
 
 return {
-  version: '2026-12-09.5',
+  version: '2026-12-09.6',
   doPost: doPost_,
   doGet: doGet_,
   procesarTodo: procesarTodo_,
