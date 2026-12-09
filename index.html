@@ -266,7 +266,7 @@ var ENT = [
 // Respaldo si no hay conexión (corte del 05/12/2026)
 var SNAP = { corte:'05/12/2026', tc:3.473, subs:{ sip_am:260.02, sip_deb:10, ef:18.70, yape:8.85, bcp_pen:1.49, bcp_usd:1.7365, bbva_pen:0, bbva_usd:0 },
   io:-10.98, ioLinea:1000, ibPen:0, ibUsdS:0, viasPers:0, meta:750,
-  prestamos:[{ nombre:'Luis Javier', monto:75, prestado:75, nota:'Sin interés', fila:3 },{ nombre:'Madre', monto:33, prestado:33, nota:'Pago de un trámite', fila:4 }], saldados:[],
+  prestamos:[{ nombre:'Luis Javier', monto:75, prestado:75, nota:'Sin interés', fila:3 },{ nombre:'Madre', monto:33, prestado:33, nota:'Pago de un trámite', fila:4 }], saldados:[], debo:[],
   hapi:{ total:10086, mine:2835.83, fecha:'04/12', fechaPrecios:'30/11', pos:[['INTU',9.5,271],['NFLX',35,61.45],['ADBE',8.5,226.95],['GOOGL',5,294.88],['NVDA',5.5528,152.5],['MELI',0.51158,1546.82],['ASML',0.5,1324]] } };
 
 // ── utilidades ──
@@ -325,11 +325,11 @@ function rebuild(){
     });
   }
   if (raw.prestamos) { ok++;
-    d.prestamos = []; d.saldados = [];
+    d.prestamos = []; d.saldados = []; d.debo = [];
     raw.prestamos.slice(1).forEach(function (r, i) {
       if (!r[0] || norm(r[0]) === 'total') return;
       var pend = num(r[4]), it = { nombre:String(r[0]), monto:pend, prestado:num(r[1]), nota:String(r[6]||''), fila:i + 2 };
-      if (pend > 0) d.prestamos.push(it); else d.saldados.push(it);
+      if (pend > 0) d.prestamos.push(it); else if (pend < 0) { it.monto = -pend; d.debo.push(it); } else d.saldados.push(it);
     });
   }
   if (raw.pantalla) { ok++;
@@ -404,7 +404,8 @@ function update(fromAnim){
   var liqAll = 0; Object.keys(SUBS).forEach(function(id){ liqAll += val(id); });
   var cobrar = d.prestamos.reduce(function(a,p){ return a + p.monto; }, 0);
   var inv = d.hapi.mine * TC;
-  var pat = liqAll + cobrar + d.io + inv, pos = liqAll + cobrar + inv;
+  var debo = (d.debo || []).reduce(function(a,p){ return a + p.monto; }, 0);
+  var pat = liqAll + cobrar + d.io - debo + inv, pos = liqAll + cobrar + inv;
   var cInv = partColor('part_inv'), cLiq = partColor('part_liq'), cCob = partColor('part_cob');
   var patS = shown('pat', pat);
   $('patPen').textContent = fmt(patS); $('patUsd').textContent = usd(patS / TC);
@@ -491,7 +492,7 @@ function update(fromAnim){
   $('ioT').textContent = fmt(d.io);
   var ib = d.ibPen + d.ibUsdS; $('viasIb').textContent = fmt(ib); $('viasPers').textContent = fmt(d.viasPers); $('viasT').textContent = fmt(ib + d.viasPers);
   var pctS = function(x){ return x.toFixed(1) + ' %'; };
-  $('cobS').textContent = d.prestamos.length ? d.prestamos.map(function(p){ return p.nombre; }).join(' · ') : 'Nadie le debe';
+  $('cobS').textContent = (d.prestamos.length ? d.prestamos.length + (d.prestamos.length === 1 ? ' persona' : ' personas') : 'Nadie le debe') + (debo > 0 ? ' · usted debe ' + fmt(debo) : '');
   $('ioS').textContent = 'Uso de línea ' + pctS(Math.abs(d.io)/d.ioLinea*100);
   var R = [], top = inc[0];
   R.push('Su patrimonio asciende a ' + fmt(pat) + ': el ' + pctS(inv/pos*100) + ' descansa en Hapi y la liquidez aporta ' + (liqAll/pos < .1 ? 'apenas ' : '') + 'el ' + pctS(liqAll/pos*100) + '.');
@@ -552,8 +553,9 @@ function renderSheet(){
       } else {
         body = (d.prestamos.length ? d.prestamos.map(function(p){ return '<div class="rv"><div class="between"><span class="grow"><span style="font-size:15px;font-weight:500">'+esc(p.nombre)+'</span><span class="muted" style="font-size:12px">'+esc(p.nota)+'</span></span><span style="font-size:15px;font-weight:600;color:'+partColor('part_cob')+'">'+fmt(p.monto)+'</span></div><div class="acts"><button class="pri" data-act="cobroOpen" data-id="'+p.fila+'">Registrar cobro</button></div></div>'; }).join('')
           : '<span class="muted" style="font-size:14px">Nadie le debe dinero.</span>') +
+          ((d.debo || []).length ? '<div class="hday">Usted debe</div>' + d.debo.map(function(p){ return '<div class="irow"><span class="grow"><span style="font-size:14px;font-weight:500">'+esc(p.nombre.replace(/\s*\(usted le debe\)/i,''))+'</span><span class="muted" style="font-size:12px">'+esc(p.nota)+'</span></span><span style="font-size:14px;font-weight:600;color:#F87171">−'+fmt(p.monto)+'</span></div>'; }).join('') : '') +
           (d.saldados.length ? '<div class="hday">Saldados</div>' + d.saldados.map(function(p){ return '<div class="irow"><span class="grow"><span style="font-size:14px;font-weight:500">'+esc(p.nombre)+'</span><span class="muted" style="font-size:12px">'+esc(p.nota)+'</span></span><span style="font-size:13px;color:#94A3B8">'+fmt(p.prestado)+'</span></div>'; }).join('') : '');
-        foot = 'Total por cobrar: ' + fmt(d.prestamos.reduce(function(a,p){return a+p.monto;},0));
+        foot = 'Total por cobrar: ' + fmt(d.prestamos.reduce(function(a,p){return a+p.monto;},0)) + ((d.debo||[]).length ? ' · Usted debe: ' + fmt(debo0()) : '');
       }
       rows = null;
     }
@@ -606,7 +608,8 @@ function renderSheet(){
   bindPicker();
   if (sh.kind === 'sheet' && sh.id === 'actividad') { renderHist(); var q = $('hq'); q.addEventListener('input', function(){ S.hf.q = q.value; renderHist(); }); $('hcuenta').addEventListener('change', function(e){ S.hf.cuenta = e.target.value; renderHist(); }); }
 }
-function colorTipo(t){ return t === 'Gasto' ? '#F87171' : t === 'Ingreso' ? '#4ADE80' : '#94A3B8'; }
+function debo0(){ return ((S.data && S.data.debo)||[]).reduce(function(a,p){ return a + p.monto; }, 0); }
+function colorTipo(t, v){ if (t === 'Gasto' && v > 0) return '#86EFAC'; return t === 'Gasto' ? '#F87171' : t === 'Ingreso' ? '#4ADE80' : '#94A3B8'; }
 function fechaMov(m){ var p = String(m.fecha).split('/'); return p.length === 3 ? new Date(+p[2], +p[1]-1, +p[0]) : null; }
 function renderHist(){
   var hoy = new Date(); hoy.setHours(0,0,0,0);
@@ -618,12 +621,12 @@ function renderHist(){
     if (S.hf.cuenta && m.cuenta !== S.hf.cuenta) return false;
     if (q && norm(m.detalle + ' ' + m.nota + ' ' + m.cuenta).indexOf(q) < 0) return false;
     return true; });
-  var gas = 0, ing = 0; lista.forEach(function(m){ var v = num(m.efecto); if (isNaN(v)) return; if (m.tipo === 'Gasto') gas += -v; else if (m.tipo === 'Ingreso') ing += v; });
+  var gas = 0, ing = 0; lista.forEach(function(m){ var v = num(m.efecto); if (isNaN(v)) return; if (m.tipo === 'Gasto') gas -= v; else if (m.tipo === 'Ingreso') ing += v; });
   $('hsum').innerHTML = '<span class="muted">'+lista.length+' movimientos</span><span>Gastos <b style="color:#F87171">'+fmt(gas)+'</b></span><span>Ingresos <b style="color:#86EFAC">'+fmt(ing)+'</b></span>';
   var html = '', dia = '';
   lista.slice(0, 400).forEach(function(m){
     if (m.fecha !== dia) { dia = m.fecha; html += '<div class="hday">'+esc(m.fecha)+'</div>'; }
-    var pend = /^Por revisar/i.test(m.nota), colM = colorTipo(m.tipo);
+    var pend = /^Por revisar/i.test(m.nota), colM = colorTipo(m.tipo, num(m.efecto));
     html += '<div class="irow"><span class="grow"><span style="font-size:14px;font-weight:500">'+esc(m.detalle||'—')+(pend?' <span class="badge" style="height:18px;font-size:10px">Por revisar</span>':'')+'</span><span class="muted" style="font-size:12px">'+esc((m.hora||'')+' · '+m.cuenta+' · '+m.tipo)+'</span></span><span style="font-size:14px;font-weight:600;color:'+colM+'">'+esc(m.efecto||'')+'</span></div>';
   });
   $('hlist').innerHTML = html || '<span class="muted" style="font-size:14px;display:block;padding:16px 0">No hay movimientos con estos filtros.</span>';
