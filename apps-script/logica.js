@@ -229,6 +229,24 @@ function origen_(fila, origen) {
   return { ok: true };
 }
 
+// ───────────────────────── Ajuste de efectivo por conteo ─────────────────────────
+function efectivo_(saldo, tipo) {
+  saldo = Math.round(Number(saldo) * 100) / 100;
+  if (!(saldo >= 0)) return { error: 'monto inválido' };
+  if (['Gasto', 'Ingreso', 'VIAS'].indexOf(tipo) < 0) tipo = 'Gasto';
+  const ss = SpreadsheetApp.getActive();
+  let actual = null;
+  ss.getSheetByName('Cuentas al d\u00eda').getRange('A2:D14').getValues().forEach(r => { if (String(r[0]).trim().toLowerCase() === 'efectivo') actual = Number(r[3]) || 0; });
+  if (actual === null) return { error: 'no se encontró la cuenta Efectivo' };
+  const dif = Math.round((saldo - actual) * 100) / 100;
+  if (Math.abs(dif) < 0.005) return { ok: true, sinCambio: true };
+  const ahora = new Date(), mov = ss.getSheetByName('Movimientos');
+  const nota = { Gasto: 'Ajuste por conteo: gastos menores y reembolsos en efectivo (neto)', Ingreso: 'Ajuste por conteo: ingreso propio en efectivo', VIAS: 'Ajuste por conteo: fondos VIAS en efectivo' }[tipo];
+  mov.getRange(mov.getLastRow() + 1, 1, 1, 10).setValues([[ahora, Utilities.formatDate(ahora, LC.ZONA, 'HH:mm'), 'Efectivo', tipo,
+    'Ajuste por conteo de efectivo (S/ ' + actual.toFixed(2) + ' → S/ ' + saldo.toFixed(2) + ')', Math.abs(dif), dif, 'App', 'CONTEO' + Utilities.formatDate(ahora, LC.ZONA, 'yyMMddHHmm'), nota]]);
+  return { ok: true, diferencia: dif };
+}
+
 // ───────────────────────── Avisos: celular (ntfy) + correo con etiqueta ─────────────────────────
 // nivel 1–4: cuanto más alto, más insistente suena en el celular
 function aviso_(ss, nivel, asunto, cuerpo) {
@@ -882,6 +900,7 @@ function manejarApp_(d) {
     if (d.accion === 'nuevo') return json_(nuevoApp_(d));
     if (d.accion === 'dividir') return json_(dividir_(d.mov, d.partes));
     if (d.accion === 'origen') return json_(origen_(d.fila, d.origen));
+    if (d.accion === 'efectivo') return json_(efectivo_(d.saldo, d.tipo));
     return json_({ error: 'accion desconocida' });
   } finally {
     lock.releaseLock();

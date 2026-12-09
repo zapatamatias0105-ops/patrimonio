@@ -600,9 +600,10 @@ function renderSheet(){
       : '<span class="muted" style="font-size:14px;padding:12px 0">No hay movimientos pendientes. El lector entendió todo.</span>';
   } else if (sh.kind === 'sheet' && sh.id === 'actividad') {
     title = 'Historial'; hint = 'Todos los movimientos registrados';
+    var btnEf = '<div class="btnrow" style="padding-bottom:4px"><button data-act="efOpen">Ajustar efectivo</button></div>';
     var cuentas = []; S.movs.forEach(function(m){ if (m.cuenta && cuentas.indexOf(m.cuenta) < 0) cuentas.push(m.cuenta); }); cuentas.sort();
     var chip = function(grp, id, txt, cur){ return '<button data-act="hf" data-grp="'+grp+'" data-id="'+id+'" aria-pressed="'+(cur===id)+'">'+txt+'</button>'; };
-    body = '<input class="hq" id="hq" type="search" placeholder="Buscar por persona, comercio o nota" value="'+esc(S.hf.q)+'">' +
+    body = btnEf + '<input class="hq" id="hq" type="search" placeholder="Buscar por persona, comercio o nota" value="'+esc(S.hf.q)+'">' +
       '<div class="chips">'+chip('periodo','7','7 días',S.hf.periodo)+chip('periodo','30','30 días',S.hf.periodo)+chip('periodo','mes','Este mes',S.hf.periodo)+chip('periodo','0','Todo',S.hf.periodo)+'</div>' +
       '<div class="chips">'+chip('tipo','','Todos',S.hf.tipo)+chip('tipo','Gasto','Gastos',S.hf.tipo)+chip('tipo','Ingreso','Ingresos',S.hf.tipo)+chip('tipo','Interno','Internos',S.hf.tipo)+chip('tipo','VIAS','VIAS',S.hf.tipo)+'</div>' +
       '<select class="hsel" id="hcuenta" aria-label="Cuenta"><option value="">Todas las cuentas</option>'+cuentas.map(function(c){ return '<option'+(c===S.hf.cuenta?' selected':'')+'>'+esc(c)+'</option>'; }).join('')+'</select>' +
@@ -623,6 +624,7 @@ function renderSheet(){
     if (!isPart && ent.subs.length > 1) body += ent.subs.map(function(id,i){ return '<label class="field">Sección '+(i+1)+'<input data-inp="sub" data-id="'+id+'" value="'+esc(labelOf(id))+'"></label>'; }).join('');
   }
   if (sh.kind === 'info' && sh.id === 'deudores' && (S.nuevo || S.pago)) { var o1 = S.nuevo ? hojaNuevo() : hojaPago(); title = o1.t; hint = o1.h; body = o1.b; foot = ''; }
+  if (sh.kind === 'efectivo') { var o4 = hojaEfectivo(); title = o4.t; hint = o4.h; body = o4.b; foot = ''; }
   if (sh.kind === 'mov') { var o2 = hojaMov(sh.id); title = o2.t; hint = o2.h; body = o2.b; foot = o2.f || ''; }
   var html = '<div class="overlay"><button class="backdrop" data-act="close" aria-label="Cerrar panel"></button><div class="sheet'+(sh.kind==='sheet'&&sh.id==='actividad'?' wide':'')+'" role="dialog" aria-modal="true"><div class="grab"></div>' +
     '<div class="between" style="align-items:flex-start"><div style="display:flex;flex-direction:column;gap:4px"><span style="font-family:\'Space Grotesk\',sans-serif;font-size:20px;font-weight:600">'+esc(title)+'</span>'+(hint?'<span class="muted" style="font-size:12px">'+esc(hint)+'</span>':'')+'</div>' +
@@ -681,6 +683,14 @@ function hojaIO(){
     '<span class="muted" style="font-size:14px;display:block;padding:12px 0">Sin movimientos en este periodo.</span>';
   if (rango && rango.ini < new Date(2026, 11, 6)) b += '<span class="muted" style="font-size:11px;padding-top:8px">El registro automático empezó el 06/12/2026; las compras anteriores de este ciclo no figuran en la lista.</span>';
   return { t: 'Tarjeta iO', h: 'Línea ' + fmt(L), b: b };
+}
+function hojaEfectivo(){
+  var act = S.data.subs.ef || 0;
+  var b = '<label class="field">¿Cuánto efectivo tiene ahora? (S/)<input id="efSaldo" data-inp="efS" type="number" inputmode="decimal" step="0.10" min="0" value="'+act.toFixed(2)+'"></label>' +
+    '<label class="field">La diferencia corresponde a<select id="efTipo" class="hsel2"><option value="Gasto">Gastos menores y reembolsos (neto)</option><option value="Ingreso">Ingreso propio</option><option value="VIAS">Fondos de VIAS</option></select></label>' +
+    '<div class="between" style="font-size:14px;padding:8px 2px"><span class="muted">Diferencia</span><b id="efDif">'+fmt(0)+'</b></div>' +
+    '<span id="nvErr" style="font-size:12px;color:#FCA5A5;min-height:16px"></span><div class="btnrow"><button class="pri" data-act="efOk">Guardar ajuste</button></div>' + volver('efBack');
+  return { t: 'Ajustar efectivo', h: 'Registrado: ' + fmt(act) + ' · cuente su efectivo y escriba el total', b: b };
 }
 function esOrigenIB(m){ return /^Interbank/.test(m.cuenta) && /¿de dónde vino este Plin\?/.test(m.nota); }
 function botonesOrigen(f){ return [['yape','Desde mi Yape',1],['bcp','Desde mi BCP'],['sip','Desde mi Sip'],['bbva','Desde mi BBVA'],['tercero','Lo pagó otra persona']].map(function(o){ return '<button'+(o[2]?' class="pri"':'')+' data-act="origen" data-id="'+f+'" data-o="'+o[0]+'">'+o[1]+'</button>'; }).join(''); }
@@ -895,6 +905,10 @@ document.addEventListener('click', function(ev){
   else if (act === 'pagoBack') { S.pago = null; renderSheet(); }
   else if (act === 'pagoMov') { var pm = parseFloat(($('pgMonto')||{}).value); if (!(pm > 0)) return;
     enviar(b, { accion:'pagoDeuda', prestamo:S.pago.fila, monto:pm, mov:+id || null }, function(){ S.pago = null; }); }
+  else if (act === 'efOpen') { S.sheet = { kind:'efectivo', from:'actividad' }; renderSheet(); }
+  else if (act === 'efBack') { openSheet('sheet', 'actividad'); }
+  else if (act === 'efOk') { var es = parseFloat($('efSaldo').value); if (!(es >= 0)) return alertaLocal('Escriba el total de su efectivo.');
+    enviar(b, { accion:'efectivo', saldo:es, tipo:$('efTipo').value }, function(){ S.sheet = { kind:'sheet', id:'actividad' }; }); }
   else if (act === 'iof') { S.iof[b.dataset.grp] = id; renderSheet(); }
   else if (act === 'origen') { enviar(b, { accion:'origen', fila:+id, origen:b.dataset.o }, function(){ if (S.sheet && S.sheet.kind === 'mov') { S.sheet = S.sheet.from ? { kind:'sheet', id:S.sheet.from } : null; } }); }
   else if (act === 'sugCobro' || act === 'sugPago') {
@@ -909,6 +923,7 @@ document.addEventListener('click', function(ev){
 });
 document.addEventListener('input', function(ev){
   var t = ev.target, k = t.dataset && t.dataset.inp; if (!k) return;
+  if (k === 'efS') { var df = (parseFloat(t.value) || 0) - (S.data.subs.ef || 0); $('efDif').textContent = (df > 0 ? '+' : '') + fmt(df); $('efDif').style.color = df < 0 ? '#F87171' : df > 0 ? '#86EFAC' : ''; return; }
   if (k === 'divN' || k === 'divM') { var pt = S.div.partes[+t.dataset.i]; if (k === 'divN') pt.nombre = t.value; else pt.monto = t.value;
     var tt = Math.abs(num((movPorFila(S.sheet.id)||{}).efecto)), su = tt - S.div.partes.reduce(function(a,p){ return a + (parseFloat(p.monto)||0); }, 0);
     $('divSu').textContent = fmt(su); $('divSu').style.color = su < -0.004 ? '#F87171' : '#F1F5F9'; return; }
