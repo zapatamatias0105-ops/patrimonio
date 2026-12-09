@@ -252,7 +252,17 @@ function efectivo_(saldo, tipo) {
 function aviso_(ss, nivel, asunto, cuerpo) {
   const kv = {};
   ss.getSheetByName('Pantalla').getRange('A1:B40').getValues().forEach(r => { if (r[0]) kv[String(r[0]).trim()] = r[1]; });
-  const tema = String(kv.aviso_ntfy || '').trim();
+  // Vía principal: webhook de MacroDroid en el propio celular (ntfy.sh limita a los servidores de Google)
+  const hook = String(kv.aviso_macrodroid || '').trim();
+  const texto = cuerpo.replace(/^Señor:\s*/, '').replace(/\n*J\.A\.R\.V\.I\.S\..*$/s, '').replace(/\s+/g, ' ').trim();
+  if (hook) {
+    try {
+      const url = hook + (hook.indexOf('?') < 0 ? '?' : '&') + 'titulo=' + encodeURIComponent(asunto) + '&texto=' + encodeURIComponent(texto.slice(0, 600)) + '&nivel=' + nivel;
+      const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+      setClave_(ss, 'aviso_ultimo', 'MacroDroid ' + r.getResponseCode() + ' · ' + Utilities.formatDate(new Date(), LC.ZONA, 'dd/MM HH:mm') + ' · ' + String(r.getContentText()).slice(0, 80));
+    } catch (e) { setClave_(ss, 'aviso_ultimo', 'MacroDroid error · ' + e.message.slice(0, 120)); }
+  }
+  const tema = hook ? '' : String(kv.aviso_ntfy || '').trim();
   if (tema) {
     try {
       const r = UrlFetchApp.fetch('https://ntfy.sh/' + encodeURIComponent(tema), {
@@ -332,8 +342,9 @@ function alertas_(ss) {
   const props = PropertiesService.getScriptProperties();
   // Prueba automática la primera vez que se configura el tema de avisos del celular
   const tema = String(kv.aviso_ntfy || '').trim();
-  const firma = tema + '|' + String(kv.aviso_prueba || '');
-  if (tema && props.getProperty('ntfy_probado') !== firma) {
+  const destino = String(kv.aviso_macrodroid || '').trim() || tema;
+  const firma = destino + '|' + String(kv.aviso_prueba || '');
+  if (destino && props.getProperty('ntfy_probado') !== firma) {
     aviso_(ss, 3, 'Prueba de avisos · J.A.R.V.I.S.', 'Señor:\n\nLos avisos del celular funcionan. A partir de ahora las alertas de su tarjeta, pagos y préstamos llegarán también aquí.\n\nJ.A.R.V.I.S.');
     props.setProperty('ntfy_probado', firma);
   }
@@ -1054,7 +1065,7 @@ function json_(o) {
 }
 
 return {
-  version: '2026-12-09.4',
+  version: '2026-12-09.5',
   doPost: doPost_,
   doGet: doGet_,
   procesarTodo: procesarTodo_,
