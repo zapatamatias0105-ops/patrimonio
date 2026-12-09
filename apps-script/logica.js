@@ -1,0 +1,947 @@
+// ═══════════════════════════════════════════════════════════════════════════
+//  App Patrimonio · lógica del servidor (Apps Script)
+//  Este archivo vive en GitHub y lo carga Arranque.gs. No contiene claves:
+//  llegan en CONFIG. Se ejecuta como cuerpo de función: new Function('CONFIG', código).
+// ═══════════════════════════════════════════════════════════════════════════
+// ───────────────────────── Receptor de MacroDroid (registro al instante) ─────────────────────────
+const APPS_PERMITIDAS = ['yape', 'bcp', 'sip', 'oh', 'io', 'bbva', 'interbank', 'plin'];
+
+function doPost_(e) {
+  try {
+    const bruto = (e && e.postData && e.postData.contents) || '';
+    // Pedidos de la app «Patrimonio» (traen "accion")
+    if (bruto.indexOf('"accion"') !== -1) {
+      let pedido = null;
+      try { pedido = JSON.parse(bruto); } catch (errApp) { return texto_('json inválido'); }
+      return manejarApp_(pedido);
+    }
+    // Notificaciones de MacroDroid: deben traer la clave
+    if (bruto.indexOf(CONFIG.CLAVE_MACRODROID) === -1) return texto_('clave inválida');
+    let datos;
+    try { datos = JSON.parse(bruto.replace(/\r?\n|\r/g, ' ')); }
+    catch (errJson) {
+      const app = (bruto.match(/"app"\s*:\s*"([^"]*)"/) || [])[1] || 'desconocida';
+      datos = { app: app, titulo: '(formato irregular)', texto: bruto.split(CONFIG.CLAVE_MACRODROID).join('***') };
+    }
+    const app = String(datos.app || '');
+    if (!APPS_PERMITIDAS.some(a => app.toLowerCase().includes(a)) && datos.titulo !== '(formato irregular)') return texto_('app ignorada');
+    const titulo = String(datos.titulo || ''), texto = String(datos.texto || '');
+    const hoja = SpreadsheetApp.getActive().getSheetByName('Notificaciones');
+    const ultima = hoja.getLastRow();
+    if (ultima > 1) {
+      const desde = Math.max(2, ultima - 9), ahora = new Date();
+      const rep = hoja.getRange(desde, 1, ultima - desde + 1, 4).getValues()
+        .some(f => f[1] === app && f[2] === titulo && f[3] === texto && (ahora - new Date(f[0])) < 120000);
+      if (rep) return texto_('duplicada');
+    }
+    hoja.appendRow([new Date(), app, titulo, texto, 'No', '']);
+    // Registro inmediato del movimiento (sin esperar la ronda de 5 minutos)
+    try { procesarRapido_(); } catch (eR) { console.log('rápido: ' + eR.message); }
+    return texto_('ok');
+  } catch (err) {
+    return texto_('error: ' + err.message);
+  }
+}
+
+function texto_(m) { return ContentService.createTextOutput(m).setMimeType(ContentService.MimeType.TEXT); }
+
+function procesarRapido_() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(8000)) return;
+  try {
+    SpreadsheetApp.flush();
+    const ctx = contexto_();
+    procesarMacroDroid_(ctx);
+    escribirFilas_(ctx);
+    if (ctx.filas.length) { try { alertas_(ctx.ss); } catch (e) { console.log('alertas: ' + e.message); } }
+  } finally { lock.releaseLock(); }
+}
+
+// ───────────────────────── Préstamos: lectura y coincidencia de nombres ─────────────────────────
+function prestamosActivos_(ss) {
+  const h = ss.getSheetByName('Préstamos');
+  const n = h.getLastRow();
+  if (n < 2) return [];
+  return h.getRange(2, 1, n - 1, 8).getValues().map((r, i) => ({
+    fila: i + 2, nombre: String(r[0]).replace(/\s*\(usted le debe\)\s*/i, '').trim(), pend: Number(r[4]) || 0, fecha: r[7]
+  })).filter(p => p.nombre && p.nombre.toUpperCase() !== 'TOTAL' && Math.abs(p.pend) > 0.004);
+}
+
+function tokens_(s) {
+  return String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\(.*?\)/g, ' ')
+    .replace(/[^a-zñ ]/g, ' ').trim().split(/\s+/).filter(w => w.length > 1);
+}
+
+// Compara un nombre de Yape («Alejandra Vil*») con el de la hoja («Alejandra Villanueva»)
+function coincidencia_(yape, registro) {
+  const a = tokens_(yape), b = tokens_(registro);
+  if (!a.length || !b.length || a[0] !== b[0]) return 0;
+  if (a.length < 2 || b.length < 2) return 1;                   // solo el primer nombre: dudoso
+  const resto = b.slice(1);
+  return resto.some(w => w.indexOf(a[1]) === 0 || a[1].indexOf(w) === 0) ? 2 : 1;
+}
+
+// tipo 'debo' = deudas propias (pendiente negativo) · 'cobro' = le deben (pendiente positivo)
+function buscarPrestamo_(ctx, nombre, tipo) {
+  const cands = (ctx.prest || []).filter(p => tipo === 'debo' ? p.pend < 0 : p.pend > 0)
+    .map(p => ({ p: p, c: coincidencia_(nombre, p.nombre) })).filter(x => x.c > 0)
+    .sort((x, y) => y.c - x.c);
+  if (!cands.length) return null;
+  const mejor = cands[0], empate = cands.filter(x => x.c === mejor.c).length > 1;
+  return { fila: mejor.p.fila, nombre: mejor.p.nombre, pend: Math.abs(mejor.p.pend), exacto: mejor.c === 2 && !empate };
+}
+
+// ───────────────────────── Deudas propias ─────────────────────────
+function aplicarPagoDeuda_(fila, monto, detalle) {
+  const h = SpreadsheetApp.getActive().getSheetByName('Préstamos');
+  const r = h.getRange(fila, 1, 1, 7).getValues()[0];
+  const debe = Math.abs(Number(r[2]) || 0), pagadoAntes = Math.abs(Number(r[3]) || 0);
+  const pagado = Math.round((pagadoAntes + monto) * 100) / 100;
+  const hoy = Utilities.formatDate(new Date(), 'America/Lima', 'dd/MM/yyyy');
+  h.getRange(fila, 4).setValue(-pagado);                         // en deudas propias, «Cobrado» se lleva en negativo
+  const saldada = pagado >= debe - 0.009;
+  h.getRange(fila, 7).setValue((saldada ? 'Pagada el ' + hoy : 'Pago parcial de S/ ' + monto.toFixed(2) + ' el ' + hoy) + ' · ' + detalle + ' | ' + r[6]);
+  return { ok: true, saldada: saldada, pendiente: Math.max(0, Math.round((debe - pagado) * 100) / 100) };
+}
+
+// Pago de una deuda propia marcado desde la app (con el movimiento de salida o en efectivo)
+function pagoDeudaApp_(prestamoFila, monto, movFila) {
+  monto = Math.round(Number(monto) * 100) / 100;
+  if (!(monto > 0)) return { error: 'monto inválido' };
+  const ss = SpreadsheetApp.getActive(), mov = ss.getSheetByName('Movimientos');
+  const p = ss.getSheetByName('Préstamos').getRange(Number(prestamoFila), 1, 1, 1).getValues()[0];
+  const nombre = String(p[0]).replace(/\s*\(usted le debe\)\s*/i, '').trim();
+  let detalle = 'en efectivo u otro medio';
+  if (movFila) {
+    const r = mov.getRange(Number(movFila), 1, 1, 10).getValues()[0];
+    mov.getRange(Number(movFila), 4, 1, 2).setValues([['Interno', 'Pago de deuda a ' + nombre]]);
+    mov.getRange(Number(movFila), 10).setValue('Pago de deuda propia (marcado en la app); no es gasto nuevo');
+    detalle = 'movimiento del ' + Utilities.formatDate(r[0] instanceof Date ? r[0] : new Date(), 'America/Lima', 'dd/MM HH:mm') + ' · fila ' + movFila;
+  } else {
+    mov.getRange(mov.getLastRow() + 1, 1, 1, 10).setValues([[new Date(), Utilities.formatDate(new Date(), 'America/Lima', 'HH:mm'), 'Efectivo', 'Interno', 'Pago de deuda a ' + nombre, monto, -monto, 'App', '—', 'Pago en efectivo de deuda propia']]);
+  }
+  return aplicarPagoDeuda_(Number(prestamoFila), monto, detalle);
+}
+
+// ───────────────────────── Nuevo préstamo o deuda propia desde la app ─────────────────────────
+function nuevoApp_(d) {
+  const nombre = String(d.nombre || '').trim(), monto = Math.round(Number(d.monto) * 100) / 100;
+  if (!nombre || !(monto > 0)) return { error: 'datos incompletos' };
+  const hoy = Utilities.formatDate(new Date(), 'America/Lima', 'dd/MM/yyyy');
+  const motivo = String(d.motivo || '').trim();
+  const mov = SpreadsheetApp.getActive().getSheetByName('Movimientos');
+  const ahora = new Date(), hora = Utilities.formatDate(ahora, 'America/Lima', 'HH:mm');
+  if (d.deudaPropia) {
+    const fila = nuevoPrestamo_(nombre + ' (usted le debe)', -monto, 'DEUDA PROPIA: ' + (motivo || 'sin detalle') + ' · registrada en la app ' + hoy);
+    // Lo que otro pagó por usted es gasto suyo, aunque todavía no salga dinero
+    mov.getRange(mov.getLastRow() + 1, 1, 1, 10).setValues([[ahora, hora, 'Deuda con terceros', 'Gasto', 'Le debe a ' + nombre + (motivo ? ' – ' + motivo : ''), monto, -monto, 'App', '—', 'Deuda propia (Préstamos fila ' + fila + ')']]);
+    return { ok: true, fila: fila };
+  }
+  const fila = nuevoPrestamo_(nombre, monto, (motivo || 'Préstamo') + ' · registrado en la app ' + hoy + '; sin interés');
+  if (d.mov) {
+    // Salió de un gasto suyo (p. ej. pagó por un amigo): esa parte deja de ser gasto propio
+    mov.getRange(mov.getLastRow() + 1, 1, 1, 10).setValues([[ahora, hora, 'Préstamos por cobrar', 'Gasto', 'Parte de ' + nombre + ' por cobrar' + (motivo ? ' – ' + motivo : ''), monto, monto, 'App', '—', 'Gasto compartido (movimiento fila ' + d.mov + '; Préstamos fila ' + fila + ')']]);
+  }
+  return { ok: true, fila: fila };
+}
+
+// ───────────────────────── Dividir un gasto con amigos ─────────────────────────
+// partes: [{ nombre, monto, estado: 'debe' | 'pagado', movPago: fila|null }]
+function dividir_(movFila, partes) {
+  const ss = SpreadsheetApp.getActive(), mov = ss.getSheetByName('Movimientos');
+  movFila = Number(movFila);
+  if (!(movFila > 1 && movFila <= mov.getLastRow())) return { error: 'movimiento inválido' };
+  if (!Array.isArray(partes) || !partes.length) return { error: 'sin partes' };
+  const g = mov.getRange(movFila, 1, 1, 10).getValues()[0];
+  const total = Math.abs(Number(g[6]) || 0), suma = partes.reduce((a, p) => a + (Number(p.monto) || 0), 0);
+  if (suma > total + 0.009) return { error: 'las partes suman más que el gasto' };
+  const comercio = String(g[4]), dia = Utilities.formatDate(g[0] instanceof Date ? g[0] : new Date(), 'America/Lima', 'dd/MM');
+  const ref = comercio + ' (' + dia + ')';
+  const ahora = new Date(), hora = Utilities.formatDate(ahora, 'America/Lima', 'HH:mm'), hoy = Utilities.formatDate(ahora, 'America/Lima', 'dd/MM/yyyy');
+  const filasNuevas = [];
+  let porCobrar = 0;
+  partes.forEach(p => {
+    const nombre = String(p.nombre || '').trim(), monto = Math.round(Number(p.monto) * 100) / 100;
+    if (!nombre || !(monto > 0)) return;
+    if (p.estado === 'pagado') {
+      if (p.movPago) {
+        const fp = Number(p.movPago);
+        mov.getRange(fp, 4, 1, 2).setValues([['Gasto', 'Reembolso de su parte (' + nombre + ') – ' + ref]]);
+        mov.getRange(fp, 10).setValue('Gasto compartido: reduce su gasto (dividido en la app ' + hoy + ')');
+      } else {
+        // Le pagó en efectivo: entra a su efectivo y reduce su gasto
+        filasNuevas.push([ahora, hora, 'Efectivo', 'Gasto', 'Reembolso en efectivo (' + nombre + ') – ' + ref, monto, monto, 'App', '—', 'Gasto compartido: reduce su gasto']);
+      }
+    } else {
+      nuevoPrestamo_(nombre, monto, 'Su parte de ' + ref + ' · dividido en la app ' + hoy + '; sin interés');
+      porCobrar += monto;
+    }
+  });
+  if (porCobrar > 0) filasNuevas.push([ahora, hora, 'Préstamos por cobrar', 'Gasto', 'Partes por cobrar – ' + ref, porCobrar, porCobrar, 'App', '—', 'Gasto compartido: no es gasto propio; pasa a Préstamos']);
+  if (filasNuevas.length) mov.getRange(mov.getLastRow() + 1, 1, filasNuevas.length, 10).setValues(filasNuevas);
+  const nota = String(g[9] || '');
+  mov.getRange(movFila, 10).setValue('Gasto compartido: su parte S/ ' + (total - suma).toFixed(2) + ' (dividido en la app ' + hoy + ')' + (nota && !/^Auto/.test(nota) ? ' | ' + nota : ''));
+  return { ok: true, suParte: Math.round((total - suma) * 100) / 100 };
+}
+
+// ───────────────────────── Alertas: tarjeta iO y préstamos ─────────────────────────
+const IO = { CORTE: 25, PAGO: 12, UMBRALES: [10, 20, 25, 30] };
+
+function fechaLima_(d, f) { return Utilities.formatDate(d, 'America/Lima', f); }
+function pad2_(x) { return String(x).padStart(2, '0'); }
+
+function cicloIO_(hoy) {
+  const y = +fechaLima_(hoy, 'yyyy'), m = +fechaLima_(hoy, 'MM'), d = +fechaLima_(hoy, 'dd');
+  const mesFin = d <= IO.CORTE ? m : m + 1;
+  const yf = mesFin > 12 ? y + 1 : y, mf = mesFin > 12 ? 1 : mesFin;
+  const yi = mf === 1 ? yf - 1 : yf, mi = mf === 1 ? 12 : mf - 1;
+  const ini = fecha_(yi + '-' + pad2_(mi) + '-' + pad2_(IO.CORTE + 1) + ' 00:00');
+  const fin = fecha_(yf + '-' + pad2_(mf) + '-' + pad2_(IO.CORTE) + ' 23:59');
+  // Fecha límite de pago: el día 12 siguiente
+  const mp = d <= IO.PAGO ? m : m + 1, yp = mp > 12 ? y + 1 : y, mpp = mp > 12 ? 1 : mp;
+  const pago = fecha_(yp + '-' + pad2_(mpp) + '-' + pad2_(IO.PAGO) + ' 23:59');
+  return { ini: ini, fin: fin, pago: pago, id: yf + pad2_(mf) };
+}
+
+function setClave_(ss, clave, valor) {
+  const p = ss.getSheetByName('Pantalla');
+  const v = p.getRange('A1:A40').getValues();
+  let libre = -1;
+  for (let i = 0; i < v.length; i++) {
+    const k = String(v[i][0]).trim();
+    if (k === clave) { p.getRange(i + 1, 2).setValue(valor); return; }
+    if (!k && libre < 0 && i > 16) libre = i;
+  }
+  if (libre >= 0) p.getRange(libre + 1, 1, 1, 2).setValues([[clave, valor]]);
+}
+
+function alertas_(ss) {
+  const hoy = new Date(), c = cicloIO_(hoy);
+  const kv = {};
+  ss.getSheetByName('Pantalla').getRange('A1:B40').getValues().forEach(r => { if (r[0]) kv[String(r[0]).trim()] = r[1]; });
+  const linea = Number(kv.io_linea) || 1000;
+  // Consumo bruto del ciclo: toda compra con la tarjeta, pagada o no
+  const mov = ss.getSheetByName('Movimientos'), n = mov.getLastRow();
+  let consumo = 0;
+  if (n > 1) mov.getRange(2, 1, n - 1, 7).getValues().forEach(r => {
+    if (r[2] === 'Tarjeta iO' && r[3] === 'Gasto' && Number(r[6]) < 0 && r[0] instanceof Date && r[0] >= c.ini && r[0] <= c.fin) consumo += -Number(r[6]);
+  });
+  consumo = Math.round(consumo * 100) / 100;
+  const pct = consumo / linea * 100;
+  setClave_(ss, 'io_consumo_ciclo', consumo);
+  setClave_(ss, 'io_ciclo', fechaLima_(c.ini, 'dd/MM') + ' – ' + fechaLima_(c.fin, 'dd/MM'));
+  setClave_(ss, 'io_pago_limite', fechaLima_(c.pago, 'dd/MM'));
+  setClave_(ss, 'io_corte', IO.CORTE);
+
+  const props = PropertiesService.getScriptProperties();
+  const para = Session.getEffectiveUser().getEmail();
+  const k = 'io_umbral_' + c.id, enviado = Number(props.getProperty(k)) || 0;
+  const nivel = IO.UMBRALES.filter(u => pct >= u).pop() || 0;
+  if (nivel > enviado && para) {
+    const tono = {
+      10: ['Aviso', 'Su consumo con la tarjeta iO llegó al 10 % de la línea en este ciclo.'],
+      20: ['Atención', 'Su consumo con la tarjeta iO ya supera el 20 % de la línea. Conviene moderar las compras con tarjeta hasta el corte.'],
+      25: ['Alerta', 'Ha superado el 25 % de la línea de su tarjeta iO. Le recomiendo frenar las compras con tarjeta hasta el corte del ' + fechaLima_(c.fin, 'dd/MM') + '.'],
+      30: ['Alerta máxima', 'Ha superado el 30 % de la línea de su tarjeta iO, el límite que usted mismo fijó. Suspenda las compras con la tarjeta hasta el corte del ' + fechaLima_(c.fin, 'dd/MM') + ' y pague el total antes del ' + fechaLima_(c.pago, 'dd/MM') + '.']
+    }[nivel];
+    MailApp.sendEmail(para, tono[0] + ' · Tarjeta iO al ' + pct.toFixed(1) + ' % de la línea',
+      'Señor:\n\n' + tono[1] + '\n\nConsumo del ciclo (' + fechaLima_(c.ini, 'dd/MM') + ' – ' + fechaLima_(c.fin, 'dd/MM') + '): S/ ' + consumo.toFixed(2) + ' de S/ ' + linea.toFixed(2) + '.\nFecha límite de pago: ' + fechaLima_(c.pago, 'dd/MM') + '.\n\nJ.A.R.V.I.S. · App Patrimonio');
+    props.setProperty(k, String(nivel));
+  }
+  // Recordatorio de pago: 3 días antes y el mismo día, si queda deuda
+  let deuda = 0;
+  ss.getSheetByName('Cuentas al día').getRange('A2:D14').getValues().forEach(r => { if (String(r[0]).toLowerCase().indexOf('tarjeta io') === 0) deuda = -Number(r[3]) || 0; });
+  const dias = Math.ceil((c.pago - hoy) / 864e5);
+  if (deuda > 0.009 && para && (dias === 3 || dias === 0)) {
+    const kp = 'io_pago_' + fechaLima_(c.pago, 'yyyyMMdd') + '_' + dias;
+    if (!props.getProperty(kp)) {
+      MailApp.sendEmail(para, (dias === 0 ? 'Hoy vence' : 'En 3 días vence') + ' el pago de su tarjeta iO',
+        'Señor:\n\nLa deuda actual de su tarjeta iO es S/ ' + deuda.toFixed(2) + '. La fecha límite de pago es el ' + fechaLima_(c.pago, 'dd/MM') + '.\n\nJ.A.R.V.I.S. · App Patrimonio');
+      props.setProperty(kp, '1');
+    }
+  }
+  // Préstamos con más de 30 días sin cobrarse
+  prestamosActivos_(ss).filter(p => p.pend > 0 && p.fecha instanceof Date && (hoy - p.fecha) > 30 * 864e5).forEach(p => {
+    const kl = 'prestamo_30d_' + p.fila + '_' + fechaLima_(p.fecha, 'yyyyMMdd');
+    if (!props.getProperty(kl) && para) {
+      MailApp.sendEmail(para, 'Préstamo sin cobrar hace más de 30 días: ' + p.nombre,
+        'Señor:\n\n' + p.nombre + ' le debe S/ ' + p.pend.toFixed(2) + ' desde el ' + fechaLima_(p.fecha, 'dd/MM/yyyy') + ' (' + Math.floor((hoy - p.fecha) / 864e5) + ' días).\nCuando le pague, regístrelo en la app con «Registrar cobro».\n\nJ.A.R.V.I.S. · App Patrimonio');
+      props.setProperty(kl, '1');
+    }
+  });
+}
+
+// ───────────────────────── Configuración ─────────────────────────
+const LC = {
+  INICIO: '2026-12-06 00:00',                    // Hora de Lima: no se procesa nada anterior
+  ZONA: 'America/Lima',
+  FIN_RIFA: '2026-12-18 23:59',
+  PADRE_CEL: '678',                              // últimos dígitos del número que recibe en Sip
+  PADRE_NOMBRE: 'OMAR ANDERSON',
+  MI_CEL: '547',
+  REMITENTES: ['notificaciones@yape.pe', 'notificacionesbcp.com.pe', 'notificaciones@io.pe',
+               'bbva.com.pe', 'netinterbank.com.pe', 'operaciones.agora.pe', 'no-reply@hapi.trade'],
+  CTA: {
+    yape: 'Yape', bcpPen: 'BCP \u2013 Cuenta digital soles', bcpUsd: 'BCP \u2013 Cuenta digital dólares',
+    sipDeb: 'Sip \u2013 Tarjeta de débito', io: 'Tarjeta iO', ibPen: 'Interbank \u2013 Cuenta simple soles',
+    ibUsd: 'Interbank \u2013 Cuenta simple dólares', hapi: 'Portafolio Hapi (expresado en S/)',
+    bbvaPen: 'BBVA \u2013 Cuenta digital soles', nd: 'Por confirmar'
+  }
+};
+const MESES = { ene:1, feb:2, mar:3, abr:4, may:5, jun:6, jul:7, ago:8, set:9, sep:9, oct:10, nov:11, dic:12,
+                jan:1, apr:4, aug:8, dec:12 };
+
+// ───────────────────────── Ejecución principal ─────────────────────────
+function procesarTodo_() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return;
+  try {
+    const ctx = contexto_();
+    procesarCorreos_(ctx);
+    procesarMacroDroid_(ctx);
+    escribirFilas_(ctx);
+    ctx.ss.getSheetByName('Pantalla').getRange('A11:B11').setValues([['auto_ultima', new Date()]]);
+    try { fotoDiaria_(ctx.ss); } catch (e) { console.log('fotoDiaria: ' + e.message); }
+    try { alertas_(ctx.ss); } catch (e) { console.log('alertas: ' + e.message); }
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function contexto_() {
+  const ss = SpreadsheetApp.getActive();
+  let reg = ss.getSheetByName('_procesados');
+  if (!reg) { reg = ss.insertSheet('_procesados'); reg.appendRow(['Id de correo', 'Procesado', 'Resultado']); reg.hideSheet(); }
+  const ids = new Set(reg.getRange(1, 1, Math.max(1, reg.getLastRow()), 1).getValues().map(r => String(r[0])));
+  const mov = ss.getSheetByName('Movimientos');
+  const n = Math.max(1, mov.getLastRow());
+  const movs = mov.getRange(1, 1, n, 10).getValues();
+  const ops = new Set(movs.map(r => String(r[7]).split(' ')[0] + '|' + String(r[8]).trim()).filter(k => !k.endsWith('|') && !k.endsWith('|—')));
+  return { ss, reg, ids, mov, movs, ops, filas: [], regNuevos: [], pagosDeuda: [], tc: leerTC_(ss), inicio: fecha_(LC.INICIO), prest: prestamosActivos_(ss) };
+}
+
+function leerTC_(ss) {
+  const v = ss.getSheetByName('Pantalla').getRange('A1:B12').getValues();
+  for (const r of v) if (String(r[0]).trim() === 'tc') return Number(r[1]) || 3.47;
+  return 3.47;
+}
+
+// ───────────────────────── Correos ─────────────────────────
+function procesarCorreos_(ctx) {
+  const desde = Utilities.formatDate(new Date(Date.now() - 2 * 864e5), LC.ZONA, 'yyyy/MM/dd');
+  const q = 'after:' + desde + ' {' + LC.REMITENTES.map(r => 'from:' + r).join(' ') + '}';
+  const hilos = GmailApp.search(q, 0, 100);
+  const compras = {};          // "Tu compra de X fue exitosa" → nombre del comercio
+  const mensajes = [];
+  hilos.forEach(h => h.getMessages().forEach(m => {
+    if (m.getDate() < ctx.inicio) return;
+    const asunto = m.getSubject() || '';
+    const cm = /Tu compra de (.+?) fue exitosa/i.exec(asunto);
+    if (cm) compras[Math.round(m.getDate().getTime() / 60000)] = cm[1].trim();
+    if (!ctx.ids.has(m.getId())) mensajes.push(m);
+  }));
+  mensajes.sort((a, b) => a.getDate() - b.getDate());
+  mensajes.forEach(m => {
+    let res;
+    try { res = leerCorreo_(m, ctx, compras); }
+    catch (e) { res = 'error: ' + e.message; revisar_(ctx, m.getDate(), 'No se pudo leer el correo «' + m.getSubject() + '»', 'Correo'); }
+    ctx.ids.add(m.getId());
+    ctx.regNuevos.push([m.getId(), new Date(), res]);
+  });
+}
+
+function leerCorreo_(m, ctx, compras) {
+  const de = (m.getFrom() || '').toLowerCase();
+  const asunto = m.getSubject() || '';
+  const t = limpiar_(m.getPlainBody() || m.getBody() || '');
+
+  // ── Yape ──
+  if (de.includes('yape.pe')) {
+    if (/notificaremos por cada yapeo/i.test(asunto)) return yapeoEnviado_(t, ctx);
+    if (/Constancia de Transferencia/i.test(asunto)) return yapePago_(t, m, ctx, compras);
+    if (/Tu compra de/i.test(asunto)) return 'omitido: detalle de compra (se usa para nombrar el comercio)';
+    return otro_(t, m, ctx, 'Correo Yape', CTA().yape);
+  }
+  // ── iO ──
+  if (de.includes('io.pe')) {
+    if (/usando cashback/i.test(asunto)) return ioCashback_(t, ctx);
+    if (/Pagaste con [ée]xito/i.test(asunto)) return ioPago_(t, ctx);
+    return 'omitido: aviso de iO sin movimiento';
+  }
+  // ── Sip ──
+  if (de.includes('agora.pe')) {
+    if (/Realizaste una operaci/i.test(asunto)) return sipOperacion_(t, ctx);
+    return 'omitido: aviso de Sip sin movimiento';
+  }
+  // ── BCP ──
+  if (de.includes('notificacionesbcp')) {
+    if (/Transferencia/i.test(asunto)) return bcpTransferencia_(t, ctx);
+    return otro_(t, m, ctx, 'Correo BCP', CTA().bcpPen);
+  }
+  // ── Interbank (caja VIAS) ──
+  if (de.includes('netinterbank')) {
+    if (/Constancia de Pago Plin/i.test(asunto)) return plinEnviado_(t, ctx);
+    if (/Solicitud de acceso|Notificaciones Plin/i.test(asunto) && !/S\/\s*\d/.test(t)) return 'omitido: aviso de Interbank';
+    return otro_(t, m, ctx, 'Correo Interbank', CTA().ibPen, 'VIAS');
+  }
+  // ── BBVA ──
+  if (de.includes('bbva.com.pe')) {
+    if (/estado de (tu )?cuenta/i.test(asunto)) return 'omitido: estado de cuenta';
+    return otro_(t, m, ctx, 'Correo BBVA', CTA().bbvaPen);
+  }
+  // ── Hapi ──
+  if (de.includes('hapi.trade')) return hapi_(t, m, asunto, ctx);
+  return 'omitido';
+}
+
+// Yapeo enviado
+function yapeoEnviado_(t, ctx) {
+  const monto = num_(/Monto de yapeo\s*S\/\s*([\d.,]+)/i, t);
+  const f = fechaTexto_(/operaci[oó]n\s+(\d{1,2})\s+([a-záéíóú]+)\s+(\d{4})\s*-\s*(\d{1,2}):(\d{2})\s*([ap])/i, t);
+  const b = /Beneficiario\s+X*(\d{3})\s+Nombre del Beneficiario\s+(.+?)\s+N\S* de operaci[oó]n\s+(\d+)/i.exec(t);
+  if (!monto || !f || !b) return revisar_(ctx, new Date(), 'Yapeo enviado no reconocido', 'Correo Yape');
+  const op = b[3], nombre = b[2].trim();
+  if (dup_(ctx, 'Correo', op)) return 'duplicado ' + op;
+  if (b[1] === LC.PADRE_CEL && nombre.toUpperCase().includes(LC.PADRE_NOMBRE)) {
+    fila_(ctx, f, CTA().yape, 'Interno', 'A Sip (' + nombre + ', cel. ***' + b[1] + ')', monto, -monto, 'Correo Yape', op, 'Auto · yapeo al ***678 = transferencia a Sip');
+    fila_(ctx, f, CTA().sipDeb, 'Interno', 'Desde Yape', monto, monto, 'Inferido (Sip no notifica entradas)', op, 'Auto · contrapartida');
+    return 'interno Yape→Sip ' + monto;
+  }
+  if (/^mat[ií]as\b/i.test(nombre) && /zap/i.test(nombre)) {
+    fila_(ctx, f, CTA().yape, 'VIAS', 'A su propia cuenta (' + nombre + ')', monto, -monto, 'Correo Yape', op, 'Por revisar: ¿traspaso de fondos VIAS a Interbank?');
+    fila_(ctx, f, CTA().ibPen, 'VIAS', 'Desde su Yape', monto, monto, 'Inferido', op, 'Por revisar: ¿traspaso de fondos VIAS a Interbank?');
+    return 'traspaso propio ' + monto;
+  }
+  const acr = buscarPrestamo_(ctx, nombre, 'debo');
+  if (acr && acr.exacto && monto <= acr.pend + 0.009) {
+    fila_(ctx, f, CTA().yape, 'Interno', 'Pago de deuda a ' + acr.nombre, monto, -monto, 'Correo Yape', op, 'Auto · pago de deuda propia (Préstamos fila ' + acr.fila + ')');
+    ctx.pagosDeuda.push({ fila: acr.fila, monto: monto, detalle: 'yapeo del ' + Utilities.formatDate(f, LC.ZONA, 'dd/MM HH:mm') + ' (op. ' + op + ')' });
+    return 'pago de deuda ' + monto;
+  }
+  fila_(ctx, f, CTA().yape, 'Gasto', nombre, monto, -monto, 'Correo Yape', op,
+    acr ? 'Por revisar: ¿pago de su deuda con ' + acr.nombre + ' (fila ' + acr.fila + ')?' : 'Auto · si fue un préstamo, indíquelo');
+  return 'gasto Yape ' + monto;
+}
+
+// Pago con Yape (Yape Promos, servicios, comercios)
+function yapePago_(t, m, ctx, compras) {
+  const monto = num_(/Monto total\s*S\/\s*([\d.,]+)/i, t);
+  const f = fechaTexto_(/Fecha y hora:?\s*(\d{1,2})\s+([a-z]+)\.?\s+(\d{4})\s*-\s*(\d{1,2}):(\d{2})\s*([ap])/i, t) || m.getDate();
+  const op = (/operaci[oó]n Yape:?\s*(\d+)/i.exec(t) || [])[1] || '';
+  if (!monto) return revisar_(ctx, f, 'Pago con Yape no reconocido', 'Correo Yape');
+  if (op && dup_(ctx, 'Correo', op)) return 'duplicado ' + op;
+  const minuto = Math.round(m.getDate().getTime() / 60000);
+  const comercio = compras[minuto] || compras[minuto - 1] || compras[minuto + 1];
+  const donde = ((/Tu pago en (.+?) fue exitoso/i.exec(t) || [])[1] || 'Pago con Yape').trim();
+  fila_(ctx, f, CTA().yape, 'Gasto', comercio ? comercio + ' (' + donde + ')' : donde, monto, -monto, 'Correo Yape', op || '—', 'Auto');
+  return 'gasto Yape ' + monto;
+}
+
+// Pago de la tarjeta iO
+function ioPago_(t, ctx) {
+  const monto = num_(/pago:\s*S\/\s*([\d.,]+)/i, t);
+  const f = fechaTexto_(/Fecha:\s*\S+,\s*(\d{1,2}) de (\S+) del? (\d{4})\s*Hora:\s*(\d{1,2}):(\d{2})\s*([ap])/i, t);
+  const metodo = ((/M[ée]todo de pago:\s*(\w+)/i.exec(t) || [])[1] || '').toUpperCase();
+  const op = ((/C[óo]digo de operaci[óo]n:\s*([\w-]+)/i.exec(t) || [])[1] || '').split('-')[0];
+  if (!monto || !f) return revisar_(ctx, new Date(), 'Pago de iO no reconocido', 'Correo iO');
+  if (dup_(ctx, 'Correo', op)) return 'duplicado ' + op;
+  const origen = metodo === 'YAPE' ? CTA().yape : metodo === 'BCP' ? CTA().bcpPen : CTA().nd;
+  fila_(ctx, f, origen, 'Interno', 'Pago de Tarjeta iO', monto, -monto, 'Correo iO', op, origen === CTA().nd ? 'Por revisar: ¿desde qué cuenta pagó?' : 'Auto · pagado vía ' + metodo);
+  fila_(ctx, f, CTA().io, 'Interno', 'Pago recibido desde ' + (metodo || '¿?'), monto, monto, 'Correo iO', op, 'Auto · reduce la deuda');
+  return 'pago iO ' + monto;
+}
+
+// Cashback de iO aplicado a la deuda
+function ioCashback_(t, ctx) {
+  const monto = num_(/Monto:\s*S\/\s*([\d.,]+)/i, t);
+  const f = fechaTexto_(/Fecha de pago:\s*\S+,\s*(\d{1,2}) de (\S+) de (\d{4})\s*Hora:\s*(\d{1,2}):(\d{2})\s*([ap])/i, t);
+  if (!monto || !f) return revisar_(ctx, new Date(), 'Cashback de iO no reconocido', 'Correo iO');
+  const op = 'CB' + Utilities.formatDate(f, LC.ZONA, 'yyMMddHHmm');
+  if (dup_(ctx, 'Correo', op)) return 'duplicado';
+  fila_(ctx, f, CTA().io, 'Ingreso', 'Cashback aplicado a la deuda', monto, monto, 'Correo iO', op, 'Auto · beneficio no monetario');
+  return 'cashback ' + monto;
+}
+
+// Operación de Sip (sale siempre de la tarjeta de débito)
+function sipOperacion_(t, ctx) {
+  const monto = num_(/Monto\s*S\/\s*([\d.,]+)/i, t);
+  const f = fechaTexto_(/Fecha y Hora\s*(\d{2})\/(\d{2})\/(\d{4})\s*-\s*(\d{2}):(\d{2})/i, t, true);
+  const op = (/Nro\.? de Operaci[óo]n\s*(\d+)/i.exec(t) || [])[1] || '';
+  const tipoOp = ((/Operaci[óo]n realizada:\s*(.+?)\s+Monto/i.exec(t) || [])[1] || '').trim();
+  const dest = /Enviado a\s*(.+?)\s+(\d{3})\s+Destino\s*([A-Za-zÁÉÍÓÚáéíóú]+)/i.exec(t);
+  const destino = dest ? dest[3] : ((/Destino\s*([A-Za-zÁÉÍÓÚáéíóú]+)/.exec(t) || [])[1] || '');
+  if (!monto || !f) return revisar_(ctx, new Date(), 'Operación de Sip no reconocida (' + tipoOp + ')', 'Correo Sip');
+  if (dup_(ctx, 'Correo', op)) return 'duplicado ' + op;
+  if (dest && dest[2] === LC.MI_CEL && /yape/i.test(destino)) {
+    const previa = buscarIngresoPadre_(ctx, f, monto);   // si MacroDroid ya lo anotó como ingreso
+    fila_(ctx, f, CTA().sipDeb, 'Interno', 'A Yape (' + dest[1].trim() + ')', monto, -monto, 'Correo Sip', op, 'Auto');
+    if (previa) { previa.cambio = true; previa.r[3] = 'Interno'; previa.r[4] = 'Desde Sip'; previa.r[8] = op; previa.r[9] = 'Auto · confirmado con correo Sip'; }
+    else fila_(ctx, f, CTA().yape, 'Interno', 'Desde Sip', monto, monto, 'Correo Sip', op, 'Auto');
+    return 'interno Sip→Yape ' + monto;
+  }
+  const quien = dest ? dest[1].trim() + ' (' + destino + ')' : tipoOp || 'Operación Sip';
+  fila_(ctx, f, CTA().sipDeb, 'Gasto', quien, monto, -monto, 'Correo Sip', op, 'Por revisar: ¿gasto o préstamo?');
+  return 'gasto Sip ' + monto;
+}
+
+// Transferencia desde BCP
+function bcpTransferencia_(t, ctx) {
+  const m = /transferencia de\s*(S\/|\$|US\$)\s*([\d.,]+)/i.exec(t);
+  const f = fechaTexto_(/Fecha y hora\s+(\d{1,2}) de (\S+) de (\d{4})\s*-\s*(\d{1,2}):(\d{2})\s*([AP])M/i, t);
+  const op = (/N[úu]mero de operaci[óo]n\s+(\d+)/i.exec(t) || [])[1] || '';
+  const a = ((/Enviado a\s+(.+?)\s+\d{4}\s+Moneda/i.exec(t) || [])[1] || 'Tercero').trim();
+  if (!m || !f) return revisar_(ctx, new Date(), 'Transferencia BCP no reconocida', 'Correo BCP');
+  if (dup_(ctx, 'Correo', op)) return 'duplicado ' + op;
+  const usd = m[1] !== 'S/', monto = parseFloat(m[2].replace(/,/g, '')), soles = r2_(usd ? monto * ctx.tc : monto);
+  const cta = usd ? CTA().bcpUsd : CTA().bcpPen, det = usd ? ' (US$ ' + monto.toFixed(2) + ', TC ' + ctx.tc + ')' : '';
+  if (/cross payments/i.test(a)) {
+    const nota = soles > 1000 ? 'Por revisar: ¿es dinero de sus padres para la cuenta conjunta?' : 'Auto · aporte a inversión';
+    fila_(ctx, f, cta, 'Interno', 'Depósito a Hapi vía Cross Payments' + det, soles, -soles, 'Correo BCP', op, nota);
+    fila_(ctx, f, CTA().hapi, 'Interno', 'Depósito recibido' + det, soles, soles, 'Correo BCP', op, 'Auto · valorizado al costo');
+    return 'depósito Hapi ' + soles;
+  }
+  fila_(ctx, f, cta, 'Gasto', a + det, soles, -soles, 'Correo BCP', op, 'Por revisar: ¿gasto, préstamo o traspaso?');
+  return 'transferencia BCP ' + soles;
+}
+
+// Plin enviado desde Interbank (siempre caja VIAS)
+function plinEnviado_(t, ctx) {
+  const op = (/C[óo]digo de operaci[óo]n\s+(\d+)/i.exec(t) || [])[1] || '';
+  const f = fechaTexto_(/Fecha y hora\s+(\d{1,2}) (\S+) (\d{4}) (\d{1,2}):(\d{2}) ([AP])M/i, t);
+  const usdCta = /Cuenta cargo\s+Cuenta Simple D[óo]lares/i.test(t);
+  const d = /Destinatario\s+(.+?)\s+Destino\s+(\S+)/i.exec(t);
+  const m = /Monto y moneda\s+(S\/|US\$|\$)\s*([\d.,]+)/i.exec(t);
+  if (!m || !f) return revisar_(ctx, new Date(), 'Plin de Interbank no reconocido', 'Correo Interbank');
+  if (dup_(ctx, 'Correo', op)) return 'duplicado ' + op;
+  const usd = m[1] !== 'S/', monto = parseFloat(m[2].replace(/,/g, '')), soles = r2_(usd ? monto * ctx.tc : monto);
+  const cta = usdCta ? CTA().ibUsd : CTA().ibPen, quien = d ? d[1].trim() : 'Tercero', destino = d ? d[2] : '';
+  fila_(ctx, f, cta, 'VIAS', quien + ' (' + destino + ')', soles, -soles, 'Correo Interbank', op, 'Auto · caja VIAS, no es gasto propio');
+  if (/matias/i.test(quien) && /yape/i.test(destino)) {
+    fila_(ctx, f, CTA().yape, 'VIAS', 'Desde Interbank (Plin)', soles, soles, 'Correo Interbank', op, 'Por revisar: fondos VIAS dentro de su Yape');
+  }
+  return 'VIAS ' + soles;
+}
+
+// Hapi: órdenes, depósitos y retiros (no afectan Movimientos: el depósito ya entra por BCP)
+function hapi_(t, m, asunto, ctx) {
+  if (ctx.prueba) return 'hapi (prueba): ' + asunto;
+  const hoja = hojaHapi_(ctx.ss);
+  const f = m.getDate();
+  if (/Orden Ejecutada/i.test(asunto)) {
+    const lado = ((/Compra\/Venta:\s*(\S+)/i.exec(t) || [])[1] || '').toLowerCase();
+    const tk = ((/Ticker:\s*([A-Z.]+)/.exec(t) || [])[1] || '');
+    const acc = num_(/Acciones:\s*([\d.,]+)/i, t);
+    const precio = num_(/Precio promedio:\s*US\$\s*([\d.,]+)/i, t);
+    const total = num_(/(?:Venta|Compra) total:\s*US\$\s*([\d.,]+)/i, t);
+    const fee = num_(/Fee de Apex:\s*US\$\s*([\d.,]+)/i, t) || 0;
+    if (!tk || !acc) return 'hapi: orden no reconocida';
+    const signo = lado.startsWith('v') ? -1 : 1;
+    hoja.appendRow([f, signo > 0 ? 'Compra' : 'Venta', tk, acc, precio, total, fee, m.getId()]);
+    ajustarPosicion_(ctx.ss, tk, signo * acc, precio);
+    if (total) sumarClave_(ctx.ss, 'hapi_efectivo_usd', -signo * total);
+    return 'hapi ' + lado + ' ' + tk + ' ' + acc;
+  }
+  if (/dep[óo]sito lleg/i.test(asunto)) {
+    const usd = num_(/USD\s*([\d.,]+)/i, t);
+    hoja.appendRow([f, 'Depósito', '', '', '', usd, '', m.getId(), 'Por revisar: actualizar cuotas (¿de quién es el aporte?)']);
+    if (usd) sumarClave_(ctx.ss, 'hapi_efectivo_usd', usd);
+    return 'hapi depósito';
+  }
+  if (/Retiro completado/i.test(asunto)) {
+    const usd = num_(/US\$?\s*([\d.,]+)/i, t);
+    hoja.appendRow([f, 'Retiro', '', '', '', usd || '', '', m.getId(), 'Por revisar: actualizar cuotas']);
+    if (usd) sumarClave_(ctx.ss, 'hapi_efectivo_usd', -usd);
+    return 'hapi retiro';
+  }
+  if (/suscripci[óo]n a Hapi Prime/i.test(asunto)) {
+    const usd = num_(/US\$?\s*([\d.,]+)/i, t) || 9.99;
+    hoja.appendRow([f, 'Hapi Prime', '', '', '', usd, '', m.getId(), 'Costo de la cuenta (se reparte entre las partes)']);
+    sumarClave_(ctx.ss, 'hapi_efectivo_usd', -usd);
+    return 'hapi prime';
+  }
+  return 'omitido: aviso de Hapi';
+}
+
+function hojaHapi_(ss) {
+  let h = ss.getSheetByName('Hapi \u2013 operaciones');
+  if (!h) { h = ss.insertSheet('Hapi \u2013 operaciones'); h.appendRow(['Fecha', 'Tipo', 'Ticker', 'Acciones', 'Precio (US$)', 'Total (US$)', 'Fee (US$)', 'Id de correo', 'Nota']); h.setFrozenRows(1); }
+  return h;
+}
+
+function ajustarPosicion_(ss, tk, delta, precio) {
+  const p = ss.getSheetByName('Pantalla');
+  const v = p.getRange('D2:E30').getValues();
+  for (let i = 0; i < v.length; i++) {
+    if (String(v[i][0]).toUpperCase() === tk) { p.getRange(i + 2, 5).setValue(r4_((Number(v[i][1]) || 0) + delta)); return; }
+  }
+  for (let i = 0; i < v.length; i++) {
+    if (!v[i][0]) {
+      const fila = i + 2;
+      p.getRange(fila, 4, 1, 2).setValues([[tk, r4_(delta)]]);
+      p.getRange(fila, 6).setFormula('=IF(D' + fila + '="";"";IFERROR(GOOGLEFINANCE(D' + fila + ';"price");G' + fila + '))');
+      p.getRange(fila, 7).setValue(precio || '');
+      return;
+    }
+  }
+}
+
+// Suma un monto a una clave de la pestaña Pantalla (columna A = clave, B = valor)
+function sumarClave_(ss, clave, delta) {
+  const p = ss.getSheetByName('Pantalla');
+  const v = p.getRange('A1:B40').getValues();
+  for (let i = 0; i < v.length; i++) {
+    if (String(v[i][0]).trim() === clave) { p.getRange(i + 1, 2).setValue(Math.round(((Number(v[i][1]) || 0) + delta) * 100) / 100); return; }
+  }
+}
+
+// Correo de un remitente conocido con un formato que aún no se reconoce
+function otro_(t, m, ctx, fuente, cuenta, tipo) {
+  if (!/S\/\s*\d|US\$\s*\d/.test(t)) return 'omitido: sin montos';
+  return revisar_(ctx, m.getDate(), 'Correo no reconocido: «' + m.getSubject() + '»', fuente, cuenta, tipo);
+}
+
+// ───────────────────────── MacroDroid (pestaña Notificaciones) ─────────────────────────
+function procesarMacroDroid_(ctx) {
+  const h = ctx.ss.getSheetByName('Notificaciones');
+  const n = h.getLastRow();
+  if (n < 2) return;
+  const v = h.getRange(2, 1, n - 1, 6).getValues();
+  const fin = fecha_(LC.FIN_RIFA);
+  v.forEach((r, i) => {
+    if (String(r[4]).trim() !== 'No') return;
+    const cuando = r[0] instanceof Date ? r[0] : new Date(r[0]);
+    if (cuando < ctx.inicio) return;
+    const app = String(r[1]).toLowerCase(), texto = String(r[3]);
+    let marca = 'Sí', nota = '';
+    const y = /(?:Yape!\s*)?(.+?)\s+te envi[óo] un pago por S\/\s*([\d.,]+)/i.exec(texto);
+    if (app.includes('yape') && y) {
+      const quien = y[1].trim(), monto = parseFloat(y[2].replace(/,/g, ''));
+      const esPadre = quien.toUpperCase().includes(LC.PADRE_NOMBRE);
+      if (esPadre && haySipInterno_(ctx, cuando, monto)) nota = 'Auto · confirmado con correo Sip (interno)';
+      else if (esPadre && (Date.now() - cuando) < 30 * 60000) { marca = 'No'; nota = 'Esperando correo de Sip'; }
+      else {
+        const rifa = !esPadre && cuando <= fin && monto <= 60 && (monto % 5 === 0 || monto % 6 === 0);
+        let deu = esPadre ? null : buscarPrestamo_(ctx, quien, 'cobro');
+        if (deu && !deu.exacto) deu = null;            // solo sugiere con nombre y apellido coincidentes
+        fila_(ctx, cuando, CTA().yape, 'Ingreso', quien, monto, monto, 'MacroDroid', 'MD' + Utilities.formatDate(cuando, LC.ZONA, 'yyMMddHHmmss'),
+          deu ? 'Por revisar: ¿cobro de préstamo de ' + deu.nombre + ' (fila ' + deu.fila + ')?' :
+          esPadre ? 'Auto · dinero de su padre sin correo de Sip = ingreso (regla)' : rifa ? 'Por revisar: ¿pago de rifa (VIAS) o ingreso propio?' : 'Auto · si no es suyo, indíquelo');
+        nota = 'Auto · registrado como ingreso';
+      }
+    } else if (app.replace(/\s/g, '') === 'io' && /compra con tu Tarjeta iO/i.test(texto)) {
+      // Consumo con la tarjeta iO: iO no envía correo, solo esta notificación
+      const c = /por\s*S\/\s*([\d.,]+)\s+en\s+(.+?)\.?\s*$/i.exec(texto);
+      const op = 'IO' + Utilities.formatDate(cuando, LC.ZONA, 'yyMMddHHmm');
+      if (c && !dup_(ctx, 'MacroDroid', op)) {
+        const monto = parseFloat(c[1].replace(/,/g, ''));
+        fila_(ctx, cuando, CTA().io, 'Gasto', c[2].trim(), monto, -monto, 'MacroDroid', op, 'Auto · compra con tarjeta iO (notificación del celular)');
+        nota = 'Auto · registrado como gasto en Tarjeta iO';
+      } else nota = c ? 'Duplicado' : 'Por revisar: compra iO sin monto legible';
+    } else if (app.replace(/\s/g, '') === 'io' && /(devoluci|extorno|reembols)/i.test(texto) && /S\/\s*[\d.,]+/.test(texto)) {
+      const monto = parseFloat(/S\/\s*([\d.,]+)/.exec(texto)[1].replace(/,/g, ''));
+      fila_(ctx, cuando, CTA().io, 'Ingreso', 'Devolución en tarjeta iO', monto, monto, 'MacroDroid', 'IO' + Utilities.formatDate(cuando, LC.ZONA, 'yyMMddHHmm'), 'Por revisar: devolución (¿de qué compra?)');
+      nota = 'Auto · devolución registrada';
+    } else {
+      nota = 'Solo contexto (sin regla automática)';
+    }
+    if (marca !== 'No' || nota !== String(r[5])) h.getRange(i + 2, 5, 1, 2).setValues([[marca, nota]]);
+  });
+}
+
+function haySipInterno_(ctx, cuando, monto) {
+  const todas = ctx.movs.concat(ctx.filas.map(f => f.r));
+  return todas.some(r => r[2] === CTA().yape && Math.abs(Number(r[6]) - monto) < 0.005 && /Sip/.test(String(r[7]) + String(r[4])) &&
+    r[0] instanceof Date && Math.abs(r[0] - cuando) < 20 * 60000);
+}
+
+function buscarIngresoPadre_(ctx, cuando, monto) {
+  for (let i = ctx.movs.length - 1; i > 0; i--) {
+    const r = ctx.movs[i];
+    if (r[2] === CTA().yape && r[3] === 'Ingreso' && r[7] === 'MacroDroid' && String(r[4]).toUpperCase().includes(LC.PADRE_NOMBRE) &&
+        Math.abs(Number(r[6]) - monto) < 0.005 && r[0] instanceof Date && Math.abs(r[0] - cuando) < 90 * 60000) {
+      const obj = { r: r, fila: i + 1, cambio: false };
+      (ctx.cambios = ctx.cambios || []).push(obj);
+      return obj;
+    }
+  }
+  return null;
+}
+
+// ───────────────────────── Escritura ─────────────────────────
+function fila_(ctx, f, cuenta, tipo, contraparte, monto, efecto, fuente, op, nota) {
+  const r = [f, Utilities.formatDate(f, LC.ZONA, 'HH:mm'), cuenta, tipo, contraparte, r2_(monto), r2_(efecto), fuente, op, nota];
+  ctx.filas.push({ r });
+  ctx.ops.add(fuente.split(' ')[0] + '|' + op);
+}
+
+function revisar_(ctx, f, detalle, fuente, cuenta, tipo) {
+  fila_(ctx, f, cuenta || CTA().nd, tipo || 'Gasto', detalle, '', '', fuente, '—', 'Por revisar: no se pudo clasificar solo');
+  return 'por revisar';
+}
+
+function dup_(ctx, fuente, op) {
+  if (!op) return false;
+  for (const k of ctx.ops) if (k.endsWith('|' + op)) return true;
+  return false;
+}
+
+function escribirFilas_(ctx) {
+  if (ctx.filas.length) {
+    const ini = ctx.mov.getLastRow() + 1;
+    const datos = ctx.filas.map(x => x.r);
+    ctx.mov.getRange(ini, 1, datos.length, 10).setValues(datos);
+    ctx.mov.getRange(ini, 1, datos.length, 1).setNumberFormat('dd/mm/yyyy');
+    ctx.mov.getRange(ini, 6, datos.length, 2).setNumberFormat('"S/ "#,##0.00;"-S/ "#,##0.00');
+  }
+  (ctx.cambios || []).filter(c => c.cambio).forEach(c => ctx.mov.getRange(c.fila, 1, 1, 10).setValues([c.r]));
+  ctx.pagosDeuda.forEach(p => { try { aplicarPagoDeuda_(p.fila, p.monto, p.detalle); } catch (e) { console.log('pagoDeuda: ' + e.message); } });
+  if (ctx.regNuevos.length) ctx.reg.getRange(ctx.reg.getLastRow() + 1, 1, ctx.regNuevos.length, 3).setValues(ctx.regNuevos);
+}
+
+// ───────────────────────── Foto diaria (para las gráficas de evolución) ─────────────────────────
+// Guarda una fila por día en «Historial diario»; durante el día se va actualizando y al cerrar queda el valor final.
+function fotoDiaria_(ss) {
+  SpreadsheetApp.flush();
+  const h = ss.getSheetByName('Historial diario');
+  if (!h) return;
+  const ca = ss.getSheetByName('Cuentas al d\u00eda').getRange('A2:D18').getValues();
+  let liq = 0, io = 0, vias = 0;
+  ca.forEach(r => {
+    const l = String(r[0]).toLowerCase(), v = Number(r[3]) || 0;
+    if (/^(yape|bcp|sip|bbva|efectivo)/.test(l)) liq += v;
+    else if (l.indexOf('tarjeta io') === 0) io = v;
+    else if (l.indexOf('fondos vias') === 0) vias = Number(r[1]) || 0;
+  });
+  liq -= vias;
+  let cobrar = 0;
+  ss.getSheetByName('Pr\u00e9stamos').getRange('A1:E40').getValues().forEach(r => { if (String(r[0]).trim().toUpperCase() === 'TOTAL') cobrar = Number(r[4]) || 0; });
+  const kv = {};
+  ss.getSheetByName('Pantalla').getRange('A1:B40').getValues().forEach(r => { if (r[0]) kv[String(r[0]).trim()] = r[1]; });
+  const tc = Number(kv.tc) || 0, mia = Number(kv.hapi_mi_parte_usd) || 0, tot = Number(kv.hapi_total_usd) || 0;
+  const hapiS = r2_(mia * tc), patLiq = r2_(liq + cobrar + io);
+  const hoy = Utilities.formatDate(new Date(), LC.ZONA, 'yyyy-MM-dd');
+  const fila = [fecha_(hoy + ' 00:00'), r2_(liq), r2_(cobrar), r2_(io), patLiq, hapiS, r2_(patLiq + hapiS), Math.round(tc * 10000) / 10000, r2_(tot), new Date()];
+  const n = h.getLastRow();
+  if (n >= 2) {
+    const ult = h.getRange(n, 1).getValue();
+    if (ult instanceof Date && Utilities.formatDate(ult, LC.ZONA, 'yyyy-MM-dd') === hoy) { h.getRange(n, 1, 1, 10).setValues([fila]); return; }
+  }
+  h.getRange(n + 1, 1, 1, 10).setValues([fila]);
+  h.getRange(n + 1, 1).setNumberFormat('dd/mm/yyyy');
+  h.getRange(n + 1, 10).setNumberFormat('dd/mm/yyyy hh:mm');
+}
+
+// ───────────────────────── Utilidades ─────────────────────────
+function CTA() { return LC.CTA; }
+function limpiar_(s) { return String(s).replace(/<[^>]+>/g, ' ').replace(/[*|]/g, ' ').replace(/\s+/g, ' ').trim(); }
+function num_(re, t) { const m = re.exec(t); return m ? parseFloat(m[1].replace(/,/g, '')) : null; }
+function r2_(x) { return x === '' ? '' : Math.round(x * 100) / 100; }
+function r4_(x) { return Math.round(x * 10000) / 10000; }
+function fecha_(s) { return Utilities.parseDate(s, LC.ZONA, 'yyyy-MM-dd HH:mm'); }
+
+// Convierte "05 diciembre 2026 - 01:42 p. m." (y variantes) en fecha de Lima
+function fechaTexto_(re, t, numerica) {
+  const m = re.exec(t);
+  if (!m) return null;
+  const dia = +m[1];
+  const mes = numerica ? +m[2] : MESES[String(m[2]).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(0, 3)];
+  let h = +m[4]; const min = +m[5]; const ap = (m[6] || '').toLowerCase();
+  if (ap === 'p' && h < 12) h += 12;
+  if (ap === 'a' && h === 12) h = 0;
+  if (!mes) return null;
+  const pad = x => String(x).padStart(2, '0');
+  return fecha_(m[3] + '-' + pad(mes) + '-' + pad(dia) + ' ' + pad(h) + ':' + pad(min));
+}
+
+// ───────────────────────── Prueba sin escribir nada (desde Arranque: probarLectura) ─────────────────────────
+// Ejecute "probarLectura" para ver en el registro qué haría con los correos de los últimos 10 días.
+function probarLectura_() {
+  const ctx = contexto_();
+  ctx.inicio = new Date(Date.now() - 10 * 864e5);
+  ctx.ids = new Set(); ctx.ops = new Set(); ctx.prueba = true;
+  procesarCorreos_(ctx);
+  ctx.filas.forEach(f => Logger.log(f.r.slice(0, 10).join(' | ')));
+  Logger.log('Total: ' + ctx.filas.length + ' filas (no se escribió nada).');
+}
+
+// ───────────────────────── Servicio de la app ─────────────────────────
+// Lectura: GET .../exec?clave=...&accion=datos
+function doGet_(e) {
+  const p = (e && e.parameter) || {};
+  if (p.clave !== CONFIG.APP_CLAVE) return json_({ error: 'clave' });
+  if (!p.accion || p.accion === 'datos') return json_(datosApp_());
+  return json_({ error: 'accion desconocida' });
+}
+
+// Escritura: POST (texto plano con JSON). Código.gs deriva aquí los pedidos que traen "accion".
+function manejarApp_(d) {
+  if (!d || d.clave !== CONFIG.APP_CLAVE) return json_({ error: 'clave' });
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return json_({ error: 'ocupado' });
+  try {
+    if (d.accion === 'ajustes') return json_(guardarAjustes_(d.v, d.t));
+    if (d.accion === 'resolver') return json_(resolver_(d.fila, d.opcion));
+    if (d.accion === 'cobro') return json_(cobro_(d.prestamo, d.monto, d.mov));
+    if (d.accion === 'pagoDeuda') return json_(pagoDeudaApp_(d.prestamo, d.monto, d.mov));
+    if (d.accion === 'nuevo') return json_(nuevoApp_(d));
+    if (d.accion === 'dividir') return json_(dividir_(d.mov, d.partes));
+    return json_({ error: 'accion desconocida' });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function datosApp_() {
+  const ss = SpreadsheetApp.getActive();
+  const leer = (hoja, rango) => ss.getSheetByName(hoja).getRange(rango).getDisplayValues();
+  const mov = ss.getSheetByName('Movimientos');
+  const n = mov.getLastRow();
+  const filas = n > 1 ? mov.getRange(2, 1, n - 1, 10).getDisplayValues() : [];
+  const porRevisar = [], recientes = [];
+  filas.forEach((r, i) => {
+    const item = { fila: i + 2, fecha: r[0], hora: r[1], cuenta: r[2], tipo: r[3], detalle: r[4], monto: r[5], efecto: r[6], fuente: r[7], nota: r[9] };
+    if (/^Por revisar/i.test(r[9])) porRevisar.push(item);
+  });
+  filas.slice(-30).forEach((r, k) => recientes.push({ fila: n - Math.min(30, filas.length) + k + 1, fecha: r[0], hora: r[1], cuenta: r[2], tipo: r[3], detalle: r[4], efecto: r[6], nota: r[9] }));
+  const movimientos = filas.map((r, i) => ({ fila: i + 2, fecha: r[0], hora: r[1], cuenta: r[2], tipo: r[3], detalle: r[4], monto: r[5], efecto: r[6], fuente: r[7], nota: r[9] })).slice(-1500).reverse();
+  const hh = ss.getSheetByName('Historial diario');
+  const historial = (hh && hh.getLastRow() > 1) ? hh.getRange(2, 1, hh.getLastRow() - 1, 9).getValues()
+    .filter(r => r[0] instanceof Date)
+    .map(r => ({ d: Utilities.formatDate(r[0], 'America/Lima', 'yyyy-MM-dd'), liq: r[1], cob: r[2], io: r[3], patLiq: r[4], hapi: r[5], total: r[6], tc: r[7], hapiUsd: r[8] })) : [];
+  const aj = ajustes_();
+  return {
+    movimientos: movimientos,
+    historial: historial,
+    cuentas: leer('Cuentas al día', 'A1:D18'),
+    prestamos: leer('Préstamos', 'A1:H60'),
+    pantalla: leer('Pantalla', 'A1:F30'),
+    porRevisar: porRevisar,
+    recientes: recientes.reverse(),
+    ajustes: aj.v, ajustesT: aj.t,
+    servidor: new Date().toISOString()
+  };
+}
+
+function hojaAjustes_() {
+  const ss = SpreadsheetApp.getActive();
+  let h = ss.getSheetByName('_ajustes');
+  if (!h) { h = ss.insertSheet('_ajustes'); h.getRange('A1:B1').setValues([['{}', 0]]); h.hideSheet(); }
+  return h;
+}
+
+function ajustes_() {
+  const v = hojaAjustes_().getRange('A1:B1').getValues()[0];
+  let o = null; try { o = JSON.parse(v[0]); } catch (e) {}
+  return { v: o, t: Number(v[1]) || 0 };
+}
+
+// Colores, nombres, filtros y modo de Hapi: compartidos entre el celular y la laptop
+function guardarAjustes_(v, t) {
+  if (!v || typeof v !== 'object') return { error: 'ajustes inválidos' };
+  const s = JSON.stringify(v);
+  if (s.length > 40000) return { error: 'ajustes demasiado grandes' };
+  const act = ajustes_();
+  const tt = Number(t) || Date.now();
+  if (tt < act.t) return { ok: false, motivo: 'hay ajustes más recientes', ajustes: act.v, ajustesT: act.t };
+  hojaAjustes_().getRange('A1:B1').setValues([[s, tt]]);
+  return { ok: true, ajustesT: tt };
+}
+
+// Respuesta a un movimiento "Por revisar" desde la app
+function resolver_(fila, opcion) {
+  const mov = SpreadsheetApp.getActive().getSheetByName('Movimientos');
+  fila = Number(fila);
+  if (!(fila > 1 && fila <= mov.getLastRow())) return { error: 'fila inválida' };
+  const r = mov.getRange(fila, 1, 1, 10).getValues()[0];
+  const hoy = Utilities.formatDate(new Date(), 'America/Lima', 'dd/MM HH:mm');
+  const opciones = {
+    ok:       [r[3], 'Confirmado en la app (' + hoy + ')'],
+    gasto:    ['Gasto', 'Confirmado como gasto en la app (' + hoy + ')'],
+    prestamo: ['Interno', 'Préstamo por cobrar (marcado en la app ' + hoy + '; falta registrarlo en Préstamos)'],
+    vias:     ['VIAS', 'Fondos VIAS (marcado en la app ' + hoy + ')'],
+    ingreso:  ['Ingreso', 'Ingreso propio (confirmado en la app ' + hoy + ')'],
+    reembolso:['Gasto', 'Reembolso de un gasto compartido: reduce su gasto (marcado en la app ' + hoy + ')'],
+    traspaso: ['VIAS', 'Traspaso de fondos VIAS entre sus cuentas (confirmado en la app ' + hoy + ')']
+  };
+  const o = opciones[opcion];
+  if (!o) return { error: 'opción inválida' };
+  mov.getRange(fila, 4).setValue(o[0]);
+  mov.getRange(fila, 10).setValue(o[1]);
+  if (opcion === 'reembolso' && !/^Reembolso/i.test(String(r[4]))) mov.getRange(fila, 5).setValue('Reembolso – ' + r[4]);
+  if (opcion === 'prestamo') {
+    const deudor = String(r[4]).replace(/\*/g, '').replace(/\s*\(.*\)\s*$/, '').trim() || 'Por confirmar';
+    const monto = Math.abs(Number(r[6]) || Number(r[5]) || 0);
+    nuevoPrestamo_(deudor, monto, 'Registrado desde la app el ' + hoy + ' (movimiento fila ' + fila + ', ' + r[2] + '); sin interés');
+    mov.getRange(fila, 10).setValue('Préstamo a ' + deudor + ' (registrado en Préstamos desde la app ' + hoy + ')');
+  }
+  return { ok: true, fila: fila, tipo: o[0] };
+}
+
+function hojaPrestamos_() { return SpreadsheetApp.getActive().getSheetByName('Pr\u00e9stamos'); }
+
+function filaTotalPrestamos_(h) {
+  const v = h.getRange(1, 1, h.getLastRow(), 1).getValues();
+  for (let i = 0; i < v.length; i++) if (String(v[i][0]).trim().toUpperCase() === 'TOTAL') return i + 1;
+  return h.getLastRow() + 1;
+}
+
+function nuevoPrestamo_(deudor, monto, nota) {
+  const h = hojaPrestamos_(), t = filaTotalPrestamos_(h);
+  h.insertRowBefore(t);
+  h.getRange(t, 1, 1, 8).setValues([[deudor, monto, monto, 0, '=C' + t + '-D' + t, '=C' + t + '-B' + t, nota, new Date()]]);
+  h.getRange(t, 8).setNumberFormat('dd/mm/yyyy');
+  return t;
+}
+
+// Cobro de un préstamo, opcionalmente enlazado al movimiento con que se recibió
+function cobro_(prestamoFila, monto, movFila) {
+  const h = hojaPrestamos_();
+  prestamoFila = Number(prestamoFila); monto = Math.round(Number(monto) * 100) / 100;
+  if (!(prestamoFila > 1 && prestamoFila < filaTotalPrestamos_(h))) return { error: 'préstamo inválido' };
+  if (!(monto > 0)) return { error: 'monto inválido' };
+  const p = h.getRange(prestamoFila, 1, 1, 7).getValues()[0];
+  const deudor = p[0], prestado = Number(p[1]) || 0, devolver = Number(p[2]) || 0, cobradoAntes = Number(p[3]) || 0;
+  const cobrado = Math.round((cobradoAntes + monto) * 100) / 100;
+  const hoy = Utilities.formatDate(new Date(), 'America/Lima', 'dd/MM/yyyy');
+  let detalleOp = 'sin movimiento enlazado (efectivo u otro medio)';
+  if (movFila) {
+    const mov = SpreadsheetApp.getActive().getSheetByName('Movimientos');
+    movFila = Number(movFila);
+    if (!(movFila > 1 && movFila <= mov.getLastRow())) return { error: 'movimiento inválido' };
+    const r = mov.getRange(movFila, 1, 1, 10).getValues()[0];
+    const op = String(r[8] || '').trim();
+    detalleOp = 'movimiento del ' + Utilities.formatDate(r[0] instanceof Date ? r[0] : new Date(), 'America/Lima', 'dd/MM HH:mm') + ' en ' + r[2] + (op && op !== '—' ? ' (op. ' + op + ')' : '') + ' · fila ' + movFila;
+    // Devolver un préstamo no es ingreso; solo el interés lo es
+    const interesAntes = Math.max(0, cobradoAntes - prestado), interesAhora = Math.max(0, cobrado - prestado);
+    const interes = Math.round((interesAhora - interesAntes) * 100) / 100;
+    const capital = Math.round((monto - interes) * 100) / 100;
+    const efecto = Number(r[6]) || 0;
+    if (interes > 0 && capital > 0) {
+      mov.getRange(movFila, 4, 1, 4).setValues([['Interno', 'Cobro de préstamo – ' + deudor, capital, capital]]);
+      mov.getRange(movFila, 10).setValue('Cobro de préstamo (capital) registrado en la app ' + hoy);
+      mov.getRange(mov.getLastRow() + 1, 1, 1, 10).setValues([[r[0], r[1], r[2], 'Ingreso', 'Interés del préstamo – ' + deudor, interes, interes, r[7], r[8], 'Interés cobrado (es ingreso propio)']]);
+      if (Math.abs(efecto - monto) > 0.009) mov.getRange(movFila, 10).setValue('Cobro de préstamo; revisar: el movimiento era de S/ ' + efecto);
+    } else {
+      mov.getRange(movFila, 4).setValue(interes > 0 ? 'Ingreso' : 'Interno');
+      mov.getRange(movFila, 5).setValue((interes > 0 ? 'Interés del préstamo – ' : 'Cobro de préstamo – ') + deudor);
+      mov.getRange(movFila, 10).setValue((interes > 0 ? 'Interés cobrado' : 'Devolución de préstamo (no es ingreso)') + ' · registrado en la app ' + hoy);
+    }
+  }
+  const saldado = cobrado >= devolver - 0.009;
+  h.getRange(prestamoFila, 4).setValue(cobrado);
+  h.getRange(prestamoFila, 7).setValue((saldado ? 'Saldado el ' + hoy : 'Cobro parcial de S/ ' + monto.toFixed(2) + ' el ' + hoy) + ' · ' + detalleOp + (p[6] ? ' | ' + p[6] : ''));
+  return { ok: true, saldado: saldado, pendiente: Math.max(0, Math.round((devolver - cobrado) * 100) / 100) };
+}
+
+function json_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+return {
+  version: '2026-12-09.1',
+  doPost: doPost_,
+  doGet: doGet_,
+  procesarTodo: procesarTodo_,
+  probarLectura: probarLectura_,
+  alertas: function () { return alertas_(SpreadsheetApp.getActive()); }
+};
