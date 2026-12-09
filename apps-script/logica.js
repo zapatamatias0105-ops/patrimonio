@@ -53,6 +53,7 @@ function procesarRapido_() {
     const ctx = contexto_();
     procesarMacroDroid_(ctx);
     escribirFilas_(ctx);
+    try { emparejarInterbank_(ctx.ss); } catch (e) { console.log('emparejar: ' + e.message); }
     if (ctx.filas.length) { try { alertas_(ctx.ss); } catch (e) { console.log('alertas: ' + e.message); } }
   } finally { lock.releaseLock(); }
 }
@@ -184,6 +185,78 @@ function dividir_(movFila, partes) {
   return { ok: true, suParte: Math.round((total - suma) * 100) / 100 };
 }
 
+// ───────────────────────── Origen de lo que entra a Interbank ─────────────────────────
+const ORIGEN_PENDIENTE = 'Por revisar: ¿de dónde vino este Plin? (su Yape, otra cuenta suya u otra persona)';
+const ORIGENES = { yape: 'yape', bcp: 'bcpPen', sip: 'sipDeb', bbva: 'bbvaPen' };
+
+// Empareja cada entrada pendiente con una salida igual de BCP, Sip o BBVA (que sí avisan por correo) en ±30 min
+function emparejarInterbank_(ss) {
+  const mov = ss.getSheetByName('Movimientos'), n = mov.getLastRow();
+  if (n < 2) return;
+  const v = mov.getRange(2, 1, n - 1, 10).getValues(), usadas = {};
+  v.forEach((r, i) => {
+    if (r[2] !== CTA().ibPen || String(r[9]) !== ORIGEN_PENDIENTE || !(r[0] instanceof Date)) return;
+    const m = Number(r[6]);
+    const j = v.findIndex((x, k) => !usadas[k] && k !== i && /^(BCP|Sip|BBVA)/.test(String(x[2])) && x[3] !== 'VIAS' &&
+      Math.abs(Number(x[6]) + m) < 0.005 && x[0] instanceof Date && Math.abs(x[0] - r[0]) < 30 * 60000);
+    if (j < 0) return;
+    usadas[j] = true;
+    mov.getRange(j + 2, 4, 1, 2).setValues([['VIAS', 'Traspaso de fondos VIAS a Interbank']]);
+    mov.getRange(j + 2, 10).setValue('Auto · traspaso VIAS a Interbank (emparejado con el Plin recibido, fila ' + (i + 2) + ')');
+    mov.getRange(i + 2, 5).setValue('Traspaso de fondos VIAS desde ' + v[j][2]);
+    mov.getRange(i + 2, 10).setValue('Auto · origen identificado: ' + v[j][2] + ' (fila ' + (j + 2) + ')');
+  });
+}
+
+// Desde la app: indica de dónde vino una entrada a Interbank
+function origen_(fila, origen) {
+  const mov = SpreadsheetApp.getActive().getSheetByName('Movimientos');
+  fila = Number(fila);
+  const r = mov.getRange(fila, 1, 1, 10).getValues()[0];
+  if (r[2] !== CTA().ibPen) return { error: 'no es una entrada a Interbank' };
+  const hoy = Utilities.formatDate(new Date(), LC.ZONA, 'dd/MM HH:mm'), monto = Math.abs(Number(r[6]));
+  if (origen === 'tercero') {
+    mov.getRange(fila, 5).setValue('Pago VIAS de otra persona (directo a Interbank)');
+    mov.getRange(fila, 10).setValue('Fondos VIAS pagados por un tercero (marcado en la app ' + hoy + ')');
+    return { ok: true };
+  }
+  const clave = ORIGENES[origen];
+  if (!clave) return { error: 'origen desconocido' };
+  const cuenta = CTA()[clave];
+  mov.getRange(mov.getLastRow() + 1, 1, 1, 10).setValues([[r[0], r[1], cuenta, 'VIAS', 'Traspaso de fondos VIAS a Interbank', monto, -monto, 'App', r[8], 'Traspaso VIAS (origen marcado en la app ' + hoy + ')']]);
+  mov.getRange(fila, 5).setValue('Traspaso de fondos VIAS desde ' + cuenta);
+  mov.getRange(fila, 10).setValue('Origen: ' + cuenta + ' (marcado en la app ' + hoy + ')');
+  return { ok: true };
+}
+
+// ───────────────────────── Avisos: celular (ntfy) + correo con etiqueta ─────────────────────────
+// nivel 1–4: cuanto más alto, más insistente suena en el celular
+function aviso_(ss, nivel, asunto, cuerpo) {
+  const kv = {};
+  ss.getSheetByName('Pantalla').getRange('A1:B40').getValues().forEach(r => { if (r[0]) kv[String(r[0]).trim()] = r[1]; });
+  const tema = String(kv.aviso_ntfy || '').trim();
+  if (tema) {
+    try {
+      UrlFetchApp.fetch('https://ntfy.sh/' + encodeURIComponent(tema), {
+        method: 'post', muteHttpExceptions: true, payload: Utilities.newBlob(cuerpo.replace(/^Señor:\s*/, '')).getBytes(),
+        headers: { Title: '=?UTF-8?B?' + Utilities.base64Encode(asunto, Utilities.Charset.UTF_8) + '?=',
+                   Priority: String([2, 3, 4, 5][Math.max(0, Math.min(3, nivel - 1))]),
+                   Tags: ['information_source', 'warning', 'rotating_light', 'rotating_light'][Math.max(0, Math.min(3, nivel - 1))],
+                   Click: kv.aviso_click || 'https://zapatamatias0105-ops.github.io/patrimonio/' }
+      });
+    } catch (e) { console.log('ntfy: ' + e.message); }
+  }
+  const para = Session.getEffectiveUser().getEmail();
+  if (!para) return;
+  GmailApp.sendEmail(para, asunto, cuerpo, { name: 'J.A.R.V.I.S.' });
+  try {
+    Utilities.sleep(1500);
+    const et = GmailApp.getUserLabelByName('Alertas J.A.R.V.I.S.') || GmailApp.createLabel('Alertas J.A.R.V.I.S.');
+    const hilos = GmailApp.search('from:me to:me subject:"' + asunto.replace(/"/g, '') + '" newer_than:1d', 0, 3);
+    hilos.forEach(h => { h.addLabel(et); h.markImportant(); });
+  } catch (e) { console.log('etiqueta: ' + e.message); }
+}
+
 // ───────────────────────── Alertas: tarjeta iO y préstamos ─────────────────────────
 const IO = { CORTE: 25, PAGO: 12, UMBRALES: [10, 20, 25, 30] };
 
@@ -234,6 +307,12 @@ function alertas_(ss) {
   setClave_(ss, 'io_corte', IO.CORTE);
 
   const props = PropertiesService.getScriptProperties();
+  // Prueba automática la primera vez que se configura el tema de avisos del celular
+  const tema = String(kv.aviso_ntfy || '').trim();
+  if (tema && props.getProperty('ntfy_probado') !== tema) {
+    aviso_(ss, 3, 'Avisos del celular activados', 'Señor:\n\nA partir de ahora las alertas de su tarjeta, pagos y préstamos llegarán también aquí.\n\nJ.A.R.V.I.S.');
+    props.setProperty('ntfy_probado', tema);
+  }
   const para = Session.getEffectiveUser().getEmail();
   const k = 'io_umbral_' + c.id, enviado = Number(props.getProperty(k)) || 0;
   const nivel = IO.UMBRALES.filter(u => pct >= u).pop() || 0;
@@ -244,7 +323,7 @@ function alertas_(ss) {
       25: ['Alerta', 'Ha superado el 25 % de la línea de su tarjeta iO. Le recomiendo frenar las compras con tarjeta hasta el corte del ' + fechaLima_(c.fin, 'dd/MM') + '.'],
       30: ['Alerta máxima', 'Ha superado el 30 % de la línea de su tarjeta iO, el límite que usted mismo fijó. Suspenda las compras con la tarjeta hasta el corte del ' + fechaLima_(c.fin, 'dd/MM') + ' y pague el total antes del ' + fechaLima_(c.pago, 'dd/MM') + '.']
     }[nivel];
-    MailApp.sendEmail(para, tono[0] + ' · Tarjeta iO al ' + pct.toFixed(1) + ' % de la línea',
+    aviso_(ss, IO.UMBRALES.indexOf(nivel) + 1, tono[0] + ' · Tarjeta iO al ' + pct.toFixed(1) + ' % de la línea',
       'Señor:\n\n' + tono[1] + '\n\nConsumo del ciclo (' + fechaLima_(c.ini, 'dd/MM') + ' – ' + fechaLima_(c.fin, 'dd/MM') + '): S/ ' + consumo.toFixed(2) + ' de S/ ' + linea.toFixed(2) + '.\nFecha límite de pago: ' + fechaLima_(c.pago, 'dd/MM') + '.\n\nJ.A.R.V.I.S. · App Patrimonio');
     props.setProperty(k, String(nivel));
   }
@@ -255,7 +334,7 @@ function alertas_(ss) {
   if (deuda > 0.009 && para && (dias === 3 || dias === 0)) {
     const kp = 'io_pago_' + fechaLima_(c.pago, 'yyyyMMdd') + '_' + dias;
     if (!props.getProperty(kp)) {
-      MailApp.sendEmail(para, (dias === 0 ? 'Hoy vence' : 'En 3 días vence') + ' el pago de su tarjeta iO',
+      aviso_(ss, dias === 0 ? 4 : 3, (dias === 0 ? 'Hoy vence' : 'En 3 días vence') + ' el pago de su tarjeta iO',
         'Señor:\n\nLa deuda actual de su tarjeta iO es S/ ' + deuda.toFixed(2) + '. La fecha límite de pago es el ' + fechaLima_(c.pago, 'dd/MM') + '.\n\nJ.A.R.V.I.S. · App Patrimonio');
       props.setProperty(kp, '1');
     }
@@ -264,7 +343,7 @@ function alertas_(ss) {
   prestamosActivos_(ss).filter(p => p.pend > 0 && p.fecha instanceof Date && (hoy - p.fecha) > 30 * 864e5).forEach(p => {
     const kl = 'prestamo_30d_' + p.fila + '_' + fechaLima_(p.fecha, 'yyyyMMdd');
     if (!props.getProperty(kl) && para) {
-      MailApp.sendEmail(para, 'Préstamo sin cobrar hace más de 30 días: ' + p.nombre,
+      aviso_(ss, 2, 'Préstamo sin cobrar hace más de 30 días: ' + p.nombre,
         'Señor:\n\n' + p.nombre + ' le debe S/ ' + p.pend.toFixed(2) + ' desde el ' + fechaLima_(p.fecha, 'dd/MM/yyyy') + ' (' + Math.floor((hoy - p.fecha) / 864e5) + ' días).\nCuando le pague, regístrelo en la app con «Registrar cobro».\n\nJ.A.R.V.I.S. · App Patrimonio');
       props.setProperty(kl, '1');
     }
@@ -302,6 +381,7 @@ function procesarTodo_() {
     escribirFilas_(ctx);
     ctx.ss.getSheetByName('Pantalla').getRange('A11:B11').setValues([['auto_ultima', new Date()]]);
     try { fotoDiaria_(ctx.ss); } catch (e) { console.log('fotoDiaria: ' + e.message); }
+    try { emparejarInterbank_(ctx.ss); } catch (e) { console.log('emparejar: ' + e.message); }
     try { alertas_(ctx.ss); } catch (e) { console.log('alertas: ' + e.message); }
   } finally {
     lock.releaseLock();
@@ -638,13 +718,12 @@ function procesarMacroDroid_(ctx) {
         nota = 'Auto · registrado como gasto en Tarjeta iO';
       } else nota = c ? 'Duplicado' : 'Por revisar: compra iO sin monto legible';
     } else if (app.includes('interbank') && /Te plinearon S\/\s*([\d.,]+)/i.test(texto)) {
-      // La cuenta Interbank es solo de VIAS. Yape no manda correo al yapear a otro banco: esta notificación es la única huella.
+      // Interbank no dice quién envió: se registra la entrada y el origen se empareja (BCP, Sip, BBVA envían correo) o se pregunta.
       const monto = parseFloat(/Te plinearon S\/\s*([\d.,]+)/i.exec(texto)[1].replace(/,/g, ''));
       const op = 'IB' + Utilities.formatDate(cuando, LC.ZONA, 'yyMMddHHmm');
       if (!dup_(ctx, 'MacroDroid', op)) {
-        fila_(ctx, cuando, CTA().yape, 'VIAS', 'Traspaso de fondos VIAS a Interbank', monto, -monto, 'MacroDroid', op, 'Auto · traspaso VIAS Yape → Interbank (si no salió de su Yape, indíquelo)');
-        fila_(ctx, cuando, CTA().ibPen, 'VIAS', 'Traspaso de fondos VIAS desde su Yape', monto, monto, 'MacroDroid', op, 'Auto · traspaso VIAS Yape → Interbank');
-        nota = 'Auto · traspaso VIAS a Interbank registrado';
+        fila_(ctx, cuando, CTA().ibPen, 'VIAS', 'Plin recibido en Interbank', monto, monto, 'MacroDroid', op, ORIGEN_PENDIENTE);
+        nota = 'Auto · entrada a Interbank registrada';
       } else nota = 'Duplicado';
     } else if (app.replace(/\s/g, '') === 'io' && /(devoluci|extorno|reembols)/i.test(texto) && /S\/\s*[\d.,]+/.test(texto)) {
       const monto = parseFloat(/S\/\s*([\d.,]+)/.exec(texto)[1].replace(/,/g, ''));
@@ -794,6 +873,7 @@ function manejarApp_(d) {
     if (d.accion === 'pagoDeuda') return json_(pagoDeudaApp_(d.prestamo, d.monto, d.mov));
     if (d.accion === 'nuevo') return json_(nuevoApp_(d));
     if (d.accion === 'dividir') return json_(dividir_(d.mov, d.partes));
+    if (d.accion === 'origen') return json_(origen_(d.fila, d.origen));
     return json_({ error: 'accion desconocida' });
   } finally {
     lock.releaseLock();
@@ -947,10 +1027,11 @@ function json_(o) {
 }
 
 return {
-  version: '2026-12-09.2',
+  version: '2026-12-09.3',
   doPost: doPost_,
   doGet: doGet_,
   procesarTodo: procesarTodo_,
   probarLectura: probarLectura_,
-  alertas: function () { return alertas_(SpreadsheetApp.getActive()); }
+  alertas: function () { return alertas_(SpreadsheetApp.getActive()); },
+  probarAviso: function () { aviso_(SpreadsheetApp.getActive(), 3, 'Prueba de aviso · App Patrimonio', 'Señor:\n\nSi lee esto en el celular, los avisos funcionan correctamente.\n\nJ.A.R.V.I.S.'); }
 };

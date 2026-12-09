@@ -590,12 +590,12 @@ function renderSheet(){
     body = S.revisar.length ? S.revisar.map(function(m){
       return '<div class="rv"><div class="between"><span class="grow"><span style="font-size:15px;font-weight:500">'+esc(m.detalle||'—')+'</span><span class="muted" style="font-size:12px">'+esc(m.fecha+' '+m.hora+' · '+m.cuenta+' · '+m.tipo)+'</span></span><span style="font-size:15px;font-weight:600">'+esc(m.efecto||m.monto||'')+'</span></div>'+
         '<span style="font-size:12px;color:#FBBF24">'+esc(m.nota)+'</span><div class="acts">'+
-        sugerencia(m) +
+        (esOrigenIB(m) ? botonesOrigen(m.fila) + '</div></div>' : sugerencia(m) +
         '<button class="pri" data-act="resolver" data-id="'+m.fila+'" data-op="ok">Correcto</button>'+
         '<button data-act="resolver" data-id="'+m.fila+'" data-op="gasto">Es gasto</button>'+
         '<button data-act="resolver" data-id="'+m.fila+'" data-op="prestamo">Es préstamo</button>'+
         '<button data-act="resolver" data-id="'+m.fila+'" data-op="ingreso">Ingreso propio</button>'+
-        '<button data-act="resolver" data-id="'+m.fila+'" data-op="vias">Es de VIAS</button></div></div>'; }).join('')
+        '<button data-act="resolver" data-id="'+m.fila+'" data-op="vias">Es de VIAS</button></div></div>'); }).join('')
       : '<span class="muted" style="font-size:14px;padding:12px 0">No hay movimientos pendientes. El lector entendió todo.</span>';
   } else if (sh.kind === 'sheet' && sh.id === 'actividad') {
     title = 'Historial'; hint = 'Todos los movimientos registrados';
@@ -651,6 +651,8 @@ function renderAlertas(){
   A.sort(function(a, b){ return b[0] - a[0]; });
   box.innerHTML = A.map(function(a){ return '<div class="alert l' + a[0] + '" role="' + (a[0] >= 3 ? 'alert' : 'status') + '"><span class="ic"></span><span>' + a[1] + '</span></div>'; }).join('');
 }
+function esOrigenIB(m){ return /^Interbank/.test(m.cuenta) && /¿de dónde vino este Plin\?/.test(m.nota); }
+function botonesOrigen(f){ return [['yape','Desde mi Yape',1],['bcp','Desde mi BCP'],['sip','Desde mi Sip'],['bbva','Desde mi BBVA'],['tercero','Lo pagó otra persona']].map(function(o){ return '<button'+(o[2]?' class="pri"':'')+' data-act="origen" data-id="'+f+'" data-o="'+o[0]+'">'+o[1]+'</button>'; }).join(''); }
 function sugerencia(m){
   var mc = /¿cobro de préstamo de .+ \(fila (\d+)\)\?/.exec(m.nota), md = /¿pago de su deuda con .+ \(fila (\d+)\)\?/.exec(m.nota), v = Math.abs(num(m.efecto)) || num(m.monto);
   if (mc) return '<button class="pri" data-act="sugCobro" data-id="'+m.fila+'" data-p="'+mc[1]+'" data-m="'+v+'">Sí, es su cobro</button>';
@@ -677,6 +679,8 @@ function hojaMov(fila){
       opt('movRes', 'prestamo', 'Fue un préstamo', 'Le prestó ese dinero a alguien') +
       opt('movRes', 'vias', 'Es de VIAS', 'Fondos de la organización, no suyos') +
       opt('movRes', 'gasto', 'Gasto propio', 'Dejarlo como gasto suyo');
+  } else if (esOrigenIB(m)) {
+    b = '<span class="muted" style="font-size:12px;padding-bottom:4px">Interbank no indica quién envió el dinero. ¿De dónde vino?</span><div class="btnrow">' + botonesOrigen(m.fila) + '</div>';
   } else {
     b = (d.prestamos.length ? opt('movSubSet', 'cobro', 'Cobro de un préstamo', 'Alguien le devolvió dinero') : '') +
       opt('movRes', 'reembolso', 'Reembolso de un gasto compartido', 'Le pagaron su parte de algo que usted pagó: reduce su gasto') +
@@ -860,6 +864,7 @@ document.addEventListener('click', function(ev){
   else if (act === 'pagoBack') { S.pago = null; renderSheet(); }
   else if (act === 'pagoMov') { var pm = parseFloat(($('pgMonto')||{}).value); if (!(pm > 0)) return;
     enviar(b, { accion:'pagoDeuda', prestamo:S.pago.fila, monto:pm, mov:+id || null }, function(){ S.pago = null; }); }
+  else if (act === 'origen') { enviar(b, { accion:'origen', fila:+id, origen:b.dataset.o }, function(){ if (S.sheet && S.sheet.kind === 'mov') { S.sheet = S.sheet.from ? { kind:'sheet', id:S.sheet.from } : null; } }); }
   else if (act === 'sugCobro' || act === 'sugPago') {
     enviar(b, { accion: act === 'sugCobro' ? 'cobro' : 'pagoDeuda', prestamo:+b.dataset.p, monto:+b.dataset.m, mov:+id }); }
   else if (act === 'evoSerie') { S.evo.serie = id; saveLocal('pt-evo', S.evo); renderEvo(); }
