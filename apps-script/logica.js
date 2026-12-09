@@ -309,9 +309,10 @@ function alertas_(ss) {
   const props = PropertiesService.getScriptProperties();
   // Prueba automática la primera vez que se configura el tema de avisos del celular
   const tema = String(kv.aviso_ntfy || '').trim();
-  if (tema && props.getProperty('ntfy_probado') !== tema) {
-    aviso_(ss, 3, 'Avisos del celular activados', 'Señor:\n\nA partir de ahora las alertas de su tarjeta, pagos y préstamos llegarán también aquí.\n\nJ.A.R.V.I.S.');
-    props.setProperty('ntfy_probado', tema);
+  const firma = tema + '|' + String(kv.aviso_prueba || '');
+  if (tema && props.getProperty('ntfy_probado') !== firma) {
+    aviso_(ss, 3, 'Prueba de avisos · J.A.R.V.I.S.', 'Señor:\n\nLos avisos del celular funcionan. A partir de ahora las alertas de su tarjeta, pagos y préstamos llegarán también aquí.\n\nJ.A.R.V.I.S.');
+    props.setProperty('ntfy_probado', firma);
   }
   const para = Session.getEffectiveUser().getEmail();
   const k = 'io_umbral_' + c.id, enviado = Number(props.getProperty(k)) || 0;
