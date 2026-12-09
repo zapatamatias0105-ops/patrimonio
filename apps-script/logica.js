@@ -637,6 +637,15 @@ function procesarMacroDroid_(ctx) {
         fila_(ctx, cuando, CTA().io, 'Gasto', c[2].trim(), monto, -monto, 'MacroDroid', op, 'Auto · compra con tarjeta iO (notificación del celular)');
         nota = 'Auto · registrado como gasto en Tarjeta iO';
       } else nota = c ? 'Duplicado' : 'Por revisar: compra iO sin monto legible';
+    } else if (app.includes('interbank') && /Te plinearon S\/\s*([\d.,]+)/i.test(texto)) {
+      // La cuenta Interbank es solo de VIAS. Yape no manda correo al yapear a otro banco: esta notificación es la única huella.
+      const monto = parseFloat(/Te plinearon S\/\s*([\d.,]+)/i.exec(texto)[1].replace(/,/g, ''));
+      const op = 'IB' + Utilities.formatDate(cuando, LC.ZONA, 'yyMMddHHmm');
+      if (!dup_(ctx, 'MacroDroid', op)) {
+        fila_(ctx, cuando, CTA().yape, 'VIAS', 'Traspaso de fondos VIAS a Interbank', monto, -monto, 'MacroDroid', op, 'Auto · traspaso VIAS Yape → Interbank (si no salió de su Yape, indíquelo)');
+        fila_(ctx, cuando, CTA().ibPen, 'VIAS', 'Traspaso de fondos VIAS desde su Yape', monto, monto, 'MacroDroid', op, 'Auto · traspaso VIAS Yape → Interbank');
+        nota = 'Auto · traspaso VIAS a Interbank registrado';
+      } else nota = 'Duplicado';
     } else if (app.replace(/\s/g, '') === 'io' && /(devoluci|extorno|reembols)/i.test(texto) && /S\/\s*[\d.,]+/.test(texto)) {
       const monto = parseFloat(/S\/\s*([\d.,]+)/.exec(texto)[1].replace(/,/g, ''));
       fila_(ctx, cuando, CTA().io, 'Ingreso', 'Devolución en tarjeta iO', monto, monto, 'MacroDroid', 'IO' + Utilities.formatDate(cuando, LC.ZONA, 'yyMMddHHmm'), 'Por revisar: devolución (¿de qué compra?)');
@@ -938,7 +947,7 @@ function json_(o) {
 }
 
 return {
-  version: '2026-12-09.1',
+  version: '2026-12-09.2',
   doPost: doPost_,
   doGet: doGet_,
   procesarTodo: procesarTodo_,
