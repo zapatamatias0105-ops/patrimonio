@@ -566,7 +566,7 @@ function renderSheet(){
         var cands = S.movs.filter(function(m){ var f = fechaMov(m); return num(m.efecto) > 0 && m.tipo === 'Ingreso' && !/préstamo/i.test(m.detalle + m.nota) && (!f || f >= hace) && m.cuenta !== 'Tarjeta iO'; }).slice(0, 25);
         title = 'Cobro · ' + p0.nombre; hint = 'Pendiente: ' + fmt(p0.monto) + ' · ¿con qué operación le pagó?';
         body = '<label class="field">Monto cobrado<input id="cobMonto" type="number" inputmode="decimal" step="0.01" min="0" value="'+p0.monto.toFixed(2)+'"></label>' +
-          '<span class="muted" style="font-size:12px;padding-top:6px">Elija el movimiento con que recibió el dinero:</span>' +
+          '<span class="muted" style="font-size:12px;padding-top:6px">Elija el movimiento con que recibió el dinero (si es menor que el monto, se registra como cobro parcial por lo que diga el movimiento):</span>' +
           (cands.length ? cands.map(function(m){ return '<button class="srow" data-act="cobroMov" data-id="'+m.fila+'" style="background:#1B2330"><span class="grow"><span style="font-size:14px;font-weight:500">'+esc(m.detalle||'—')+'</span><span class="muted" style="font-size:12px">'+esc(m.fecha+' '+(m.hora||'')+' · '+m.cuenta+' · '+m.tipo)+'</span></span><span style="font-size:14px;font-weight:600;color:#4ADE80">'+esc(m.efecto)+'</span></button>'; }).join('')
             : '<span class="muted" style="font-size:13px">No hay ingresos recientes para enlazar.</span>') +
           '<button class="srow" data-act="cobroMov" data-id="0" style="background:#10151D;border:1px dashed #2A3342"><span class="grow"><span style="font-size:14px;font-weight:500">Sin movimiento</span><span class="muted" style="font-size:12px">Me pagó en efectivo u otro medio</span></span></button>' +
@@ -873,6 +873,7 @@ document.addEventListener('click', function(ev){
   else if (act === 'cobroMov') {
     var monto = parseFloat(($('cobMonto') || {}).value);
     if (!(monto > 0)) { $('cobMonto').focus(); return; }
+    var mc = +id ? movPorFila(+id) : null; if (mc) monto = Math.min(monto, Math.abs(num(mc.efecto)));   // nunca más que el movimiento elegido
     b.disabled = true; b.style.opacity = .5;
     post({ accion:'cobro', prestamo: S.cobro.fila, monto: monto, mov: +id || null }).then(function(r){ S.cobro = null; return cargar().then(function(){ renderSheet(); }); }).catch(function(){ b.disabled = false; b.style.opacity = 1; });
   }
@@ -903,7 +904,7 @@ document.addEventListener('click', function(ev){
     enviar(b, { accion:'nuevo', nombre:nn, monto:nm, motivo:$('nvMotivo').value.trim(), deudaPropia: !!S.nuevo.deuda }, function(){ S.nuevo = null; }); }
   else if (act === 'pagoOpen') { S.pago = { fila:+id }; renderSheet(); }
   else if (act === 'pagoBack') { S.pago = null; renderSheet(); }
-  else if (act === 'pagoMov') { var pm = parseFloat(($('pgMonto')||{}).value); if (!(pm > 0)) return;
+  else if (act === 'pagoMov') { var pm = parseFloat(($('pgMonto')||{}).value); if (!(pm > 0)) return; var mp = +id ? movPorFila(+id) : null; if (mp) pm = Math.min(pm, Math.abs(num(mp.efecto)));
     enviar(b, { accion:'pagoDeuda', prestamo:S.pago.fila, monto:pm, mov:+id || null }, function(){ S.pago = null; }); }
   else if (act === 'efOpen') { S.sheet = { kind:'efectivo', from:'actividad' }; renderSheet(); }
   else if (act === 'efBack') { openSheet('sheet', 'actividad'); }
