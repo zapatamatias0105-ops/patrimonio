@@ -774,12 +774,15 @@ function procesarMacroDroid_(ctx) {
         fila_(ctx, cuando, CTA().io, 'Gasto', c[2].trim(), monto, -monto, 'MacroDroid', op, 'Auto · compra con tarjeta iO (notificación del celular)');
         nota = 'Auto · registrado como gasto en Tarjeta iO';
       } else nota = c ? 'Duplicado' : 'Por revisar: compra iO sin monto legible';
-    } else if (app.includes('interbank') && /Te plinearon S\/\s*([\d.,]+)/i.test(texto)) {
-      // Interbank no dice quién envió: se registra la entrada y el origen se empareja (BCP, Sip, BBVA envían correo) o se pregunta.
-      const monto = parseFloat(/Te plinearon S\/\s*([\d.,]+)/i.exec(texto)[1].replace(/,/g, ''));
+    } else if (app.includes('interbank') && /(?:te plinearon|te pline[óo])\s*S\/\s*([\d.,]+)/i.test(texto)) {
+      // Dos formatos: «Te plinearon S/ X» (sin nombre) y «Nombre Apellido te plineó S/X» (con nombre)
+      const mm = /^(.*?)\s*(?:te plinearon|te pline[óo])\s*S\/\s*([\d.,]+)/i.exec(texto.trim());
+      const quien = (mm[1] || '').trim(), monto = parseFloat(mm[2].replace(/,/g, ''));
       const op = 'IB' + Utilities.formatDate(cuando, LC.ZONA, 'yyMMddHHmm');
+      const propio = !quien || (/mat[ií]as/i.test(quien) && /zapata/i.test(quien));
       if (!dup_(ctx, 'MacroDroid', op)) {
-        fila_(ctx, cuando, CTA().ibPen, 'VIAS', 'Plin recibido en Interbank', monto, monto, 'MacroDroid', op, ORIGEN_PENDIENTE);
+        if (propio) fila_(ctx, cuando, CTA().ibPen, 'VIAS', 'Plin recibido en Interbank' + (quien ? ' (' + quien + ')' : ''), monto, monto, 'MacroDroid', op, ORIGEN_PENDIENTE);
+        else fila_(ctx, cuando, CTA().ibPen, 'VIAS', quien + ' (Plin)', monto, monto, 'MacroDroid', op, 'Auto · pago VIAS de otra persona directo a Interbank');
         nota = 'Auto · entrada a Interbank registrada';
       } else nota = 'Duplicado';
     } else if (app.replace(/\s/g, '') === 'io' && /(devoluci|extorno|reembols)/i.test(texto) && /S\/\s*[\d.,]+/.test(texto)) {
@@ -1085,7 +1088,7 @@ function json_(o) {
 }
 
 return {
-  version: '2026-12-09.6',
+  version: '2026-12-09.7',
   doPost: doPost_,
   doGet: doGet_,
   procesarTodo: procesarTodo_,
