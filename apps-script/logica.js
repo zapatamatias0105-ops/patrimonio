@@ -535,7 +535,7 @@ function leerCorreo_(m, ctx, compras) {
 function yapeoEnviado_(t, ctx) {
   const monto = num_(/Monto de yapeo\s*S\/\s*([\d.,]+)/i, t);
   const f = fechaTexto_(/operaci[oó]n\s+(\d{1,2})\s+([a-záéíóú]+)\s+(\d{4})\s*-\s*(\d{1,2}):(\d{2})\s*([ap])/i, t);
-  const b = /Beneficiario\s+X*(\d{3})\s+Nombre del Beneficiario\s+(.+?)\s+N\S* de operaci[oó]n\s+(\d+)/i.exec(t);
+  const b = /Beneficiario\s+(?:X*(\d{3})\s+)?Nombre del Beneficiario\s+(.+?)\s+N\S* de operaci[oó]n\s+(\d+)/i.exec(t);   // comercios (p. ej. KUPOS - PERUBUS) no traen celular
   if (!monto || !f || !b) return revisar_(ctx, new Date(), 'Yapeo enviado no reconocido', 'Correo Yape');
   const op = b[3], nombre = b[2].trim();
   if (dup_(ctx, 'Correo', op)) return 'duplicado ' + op;
@@ -1088,7 +1088,7 @@ function json_(o) {
 }
 
 return {
-  version: '2026-12-09.7',
+  version: '2026-12-11.1',
   doPost: doPost_,
   doGet: doGet_,
   procesarTodo: procesarTodo_,
