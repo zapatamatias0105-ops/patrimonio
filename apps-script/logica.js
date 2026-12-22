@@ -686,6 +686,15 @@ function hapi_(t, m, asunto, ctx) {
   }
   if (/Retiro completado/i.test(asunto)) {
     const usd = num_(/US\$?\s*([\d.,]+)/i, t);
+    // Retiro ya registrado a mano (efectivo y cuotas ajustados): solo se enlaza el correo, sin descontar de nuevo
+    const filas = hoja.getDataRange().getValues();
+    for (let i = 1; i < filas.length; i++) {
+      if (filas[i][1] === 'Retiro' && /PREVIO/.test(String(filas[i][7])) && usd && Math.abs((Number(filas[i][5]) || 0) - usd) <= 6) {
+        hoja.getRange(i + 1, 8).setValue(m.getId());
+        hoja.getRange(i + 1, 9).setValue(String(filas[i][8]) + ' · correo de retiro completado recibido');
+        return 'hapi retiro (ya registrado)';
+      }
+    }
     hoja.appendRow([f, 'Retiro', '', '', '', usd || '', '', m.getId(), 'Por revisar: actualizar cuotas']);
     if (usd) sumarClave_(ctx.ss, 'hapi_efectivo_usd', -usd);
     return 'hapi retiro';
