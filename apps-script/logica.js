@@ -644,6 +644,19 @@ function bcpTransferencia_(t, ctx) {
   const a = ((/Enviado a\s+(.+?)\s+\d{4}\s+Moneda/i.exec(t) || [])[1] || 'Tercero').trim();
   if (!m || !f) return revisar_(ctx, new Date(), 'Transferencia BCP no reconocida', 'Correo BCP');
   if (dup_(ctx, 'Correo', op)) return 'duplicado ' + op;
+  {
+    // Si la notificación del celular llegó antes, se completa esa fila con el n.º de operación en vez de duplicarla
+    const mt = parseFloat(m[2].replace(/,/g, '')), mov = ctx.ss.getSheetByName('Movimientos'), n = mov.getLastRow();
+    if (m[1] === 'S/' && n > 1) {
+      const v = mov.getRange(2, 1, n - 1, 9).getValues();
+      for (let i = v.length - 1; i >= 0; i--) {
+        const r = v[i];
+        if (r[2] === CTA().ibPen && r[7] === 'MacroDroid' && Math.abs(-Number(r[6]) - mt) < 0.005 && r[0] instanceof Date && Math.abs(r[0] - f) < 30 * 60000) {
+          mov.getRange(i + 2, 8, 1, 2).setValues([['Correo Interbank', op]]); return 'enlazado ' + op;
+        }
+      }
+    }
+  }
   const usd = m[1] !== 'S/', monto = parseFloat(m[2].replace(/,/g, '')), soles = r2_(usd ? monto * ctx.tc : monto);
   const cta = usd ? CTA().bcpUsd : CTA().bcpPen, det = usd ? ' (US$ ' + monto.toFixed(2) + ', TC ' + ctx.tc + ')' : '';
   if (/cross payments/i.test(a)) {
@@ -809,6 +822,17 @@ function procesarMacroDroid_(ctx) {
         else fila_(ctx, cuando, CTA().ibPen, 'VIAS', quien + ' (Plin)', monto, monto, 'MacroDroid', op, 'Auto · pago VIAS de otra persona directo a Interbank');
         nota = 'Auto · entrada a Interbank registrada';
       } else nota = 'Duplicado';
+    } else if (app.includes('interbank') && /^(?:Plineaste|TRAN)\s*S\/\s*[\d.,]+\s*(?:a|A:)\s*/i.test(texto.trim())) {
+      // Salida de Interbank (caja VIAS): «Plineaste S/ X a Nombre» o «TRAN S/ X A: Nombre (fecha)». Llegan dos avisos por operación.
+      const mm = /^(?:Plineaste|TRAN)\s*S\/\s*([\d.,]+)\s*(?:a|A:)\s*(.+?)\s*(?:\(\d{1,2}\/\d{1,2}\/\d{4}[^)]*\))?\s*$/i.exec(texto.trim());
+      const monto = parseFloat(mm[1].replace(/,/g, '')), quien = mm[2].trim();
+      if (salidaIBRegistrada_(ctx, cuando, monto)) nota = 'Duplicado (ya registrado por correo o por el otro aviso)';
+      else {
+        const op = 'IBS' + Utilities.formatDate(cuando, LC.ZONA, 'yyMMddHHmm');
+        fila_(ctx, cuando, CTA().ibPen, 'VIAS', quien + ' (Plin desde Interbank)', monto, -monto, 'MacroDroid', op, 'Auto · caja VIAS, no es gasto propio (notificación del celular)');
+        if (/mat[ií]as/i.test(quien) && /zapata/i.test(quien)) fila_(ctx, cuando, CTA().yape, 'VIAS', 'Desde Interbank (Plin)', monto, monto, 'MacroDroid', op, 'Por revisar: fondos VIAS dentro de su Yape');
+        nota = 'Auto · salida de Interbank registrada';
+      }
     } else if (app.replace(/\s/g, '') === 'io' && /(devoluci|extorno|reembols)/i.test(texto) && /S\/\s*[\d.,]+/.test(texto)) {
       const monto = parseFloat(/S\/\s*([\d.,]+)/.exec(texto)[1].replace(/,/g, ''));
       fila_(ctx, cuando, CTA().io, 'Ingreso', 'Devolución en tarjeta iO', monto, monto, 'MacroDroid', 'IO' + Utilities.formatDate(cuando, LC.ZONA, 'yyMMddHHmm'), 'Por revisar: devolución (¿de qué compra?)');
@@ -818,6 +842,13 @@ function procesarMacroDroid_(ctx) {
     }
     if (marca !== 'No' || nota !== String(r[5])) h.getRange(i + 2, 5, 1, 2).setValues([[marca, nota]]);
   });
+}
+
+// ¿Ya hay una salida de Interbank por ese monto cerca de esa hora (correo u otra notificación)?
+function salidaIBRegistrada_(ctx, cuando, monto) {
+  const todas = ctx.movs.concat(ctx.filas.map(f => f.r));
+  return todas.some(r => (r[2] === CTA().ibPen || r[2] === CTA().ibUsd) && Number(r[6]) < 0 && Math.abs(-Number(r[6]) - monto) < 0.005 &&
+    r[0] instanceof Date && Math.abs(r[0] - cuando) < 30 * 60000);
 }
 
 function haySipInterno_(ctx, cuando, monto) {
