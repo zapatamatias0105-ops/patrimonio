@@ -63,8 +63,8 @@ function prestamosActivos_(ss) {
   const h = ss.getSheetByName('Préstamos');
   const n = h.getLastRow();
   if (n < 2) return [];
-  return h.getRange(2, 1, n - 1, 8).getValues().map((r, i) => ({
-    fila: i + 2, nombre: String(r[0]).replace(/\s*\(usted le debe\)\s*/i, '').trim(), pend: Number(r[4]) || 0, fecha: r[7]
+  return h.getRange(2, 1, n - 1, Math.min(9, h.getMaxColumns())).getValues().map((r, i) => ({
+    fila: i + 2, nombre: String(r[0]).replace(/\s*\(usted le debe\)\s*/i, '').trim(), pend: Number(r[4]) || 0, fecha: r[7], vence: r[8]
   })).filter(p => p.nombre && p.nombre.toUpperCase() !== 'TOTAL' && Math.abs(p.pend) > 0.004);
 }
 
@@ -138,7 +138,10 @@ function nuevoApp_(d) {
     mov.getRange(mov.getLastRow() + 1, 1, 1, 10).setValues([[ahora, hora, 'Deuda con terceros', 'Gasto', 'Le debe a ' + nombre + (motivo ? ' – ' + motivo : ''), monto, -monto, 'App', '—', 'Deuda propia (Préstamos fila ' + fila + ')']]);
     return { ok: true, fila: fila };
   }
-  const fila = nuevoPrestamo_(nombre, monto, (motivo || 'Préstamo') + ' · registrado en la app ' + hoy + '; sin interés');
+  const devolver = Math.round(Number(d.devolver) * 100) / 100;
+  const conInteres = devolver > monto + 0.004;
+  const fila = nuevoPrestamo_(nombre, monto, (motivo || 'Préstamo') + ' · registrado en la app ' + hoy + (conInteres ? '; devuelve S/ ' + devolver.toFixed(2) + ' (interés S/ ' + (devolver - monto).toFixed(2) + ')' : '; sin interés'));
+  if (conInteres || d.vence) vence_(fila, d.vence || '', conInteres ? devolver : null);
   if (d.mov) {
     // Salió de un gasto suyo (p. ej. pagó por un amigo): esa parte deja de ser gasto propio
     mov.getRange(mov.getLastRow() + 1, 1, 1, 10).setValues([[ahora, hora, 'Préstamos por cobrar', 'Gasto', 'Parte de ' + nombre + ' por cobrar' + (motivo ? ' – ' + motivo : ''), monto, monto, 'App', '—', 'Gasto compartido (movimiento fila ' + d.mov + '; Préstamos fila ' + fila + ')']]);
@@ -396,8 +399,20 @@ function alertas_(ss) {
       props.setProperty(kp, '1');
     }
   }
-  // Préstamos con más de 30 días sin cobrarse
-  prestamosActivos_(ss).filter(p => p.pend > 0 && p.fecha instanceof Date && (hoy - p.fecha) > 30 * 864e5).forEach(p => {
+  // Préstamos con fecha de vencimiento: 2 días antes, el mismo día y vencidos
+  prestamosActivos_(ss).filter(p => p.pend > 0 && p.vence instanceof Date).forEach(p => {
+    const dv = Math.round((new Date(fechaLima_(p.vence, 'yyyy-MM-dd') + 'T00:00:00') - new Date(fechaLima_(hoy, 'yyyy-MM-dd') + 'T00:00:00')) / 864e5);
+    const tipo = dv === 2 ? 'pronto' : dv === 0 ? 'hoy' : dv === -1 ? 'vencido' : null;
+    if (!tipo || !para) return;
+    const kv2 = 'prestamo_vence_' + p.fila + '_' + fechaLima_(p.vence, 'yyyyMMdd') + '_' + tipo;
+    if (props.getProperty(kv2)) return;
+    const asunto = { pronto: 'En 2 días vence el préstamo de ', hoy: 'Hoy vence el préstamo de ', vencido: 'Préstamo vencido: ' }[tipo] + p.nombre;
+    aviso_(ss, tipo === 'vencido' ? 4 : tipo === 'hoy' ? 3 : 2, asunto,
+      'Señor:\n\n' + p.nombre + ' debe devolverle S/ ' + p.pend.toFixed(2) + (tipo === 'vencido' ? '; el plazo venció el ' : ' a más tardar el ') + fechaLima_(p.vence, 'dd/MM/yyyy') + '.\nCuando le pague, regístrelo en la app con «Registrar cobro».\n\nJ.A.R.V.I.S. · App Patrimonio');
+    props.setProperty(kv2, '1');
+  });
+  // Préstamos con más de 30 días sin cobrarse (salvo los que tienen un vencimiento futuro)
+  prestamosActivos_(ss).filter(p => p.pend > 0 && p.fecha instanceof Date && (hoy - p.fecha) > 30 * 864e5 && !(p.vence instanceof Date && p.vence > hoy)).forEach(p => {
     const kl = 'prestamo_30d_' + p.fila + '_' + fechaLima_(p.fecha, 'yyyyMMdd');
     if (!props.getProperty(kl) && para) {
       aviso_(ss, 2, 'Préstamo sin cobrar hace más de 30 días: ' + p.nombre,
@@ -724,7 +739,7 @@ function ajustarPosicion_(ss, tk, delta, precio) {
     if (!v[i][0]) {
       const fila = i + 2;
       p.getRange(fila, 4, 1, 2).setValues([[tk, r4_(delta)]]);
-      p.getRange(fila, 6).setFormula('=IF(D' + fila + '="";"";IFERROR(GOOGLEFINANCE(D' + fila + ';"price");G' + fila + '))');
+      p.getRange(fila, 6).setFormula('=IF(D' + fila + '="","",IFERROR(GOOGLEFINANCE(D' + fila + ',"price"),G' + fila + '))');
       p.getRange(fila, 7).setValue(precio || '');
       return;
     }
@@ -944,6 +959,9 @@ function manejarApp_(d) {
     if (d.accion === 'dividir') return json_(dividir_(d.mov, d.partes));
     if (d.accion === 'origen') return json_(origen_(d.fila, d.origen));
     if (d.accion === 'efectivo') return json_(efectivo_(d.saldo, d.tipo));
+    if (d.accion === 'gastoEf') return json_(gastoEf_(d.monto, d.detalle, d.tipo));
+    if (d.accion === 'vence') return json_(vence_(d.fila, d.fecha, d.devolver));
+    if (d.accion === 'corte') return json_(corte_(d.s));
     return json_({ error: 'accion desconocida' });
   } finally {
     lock.releaseLock();
@@ -972,8 +990,9 @@ function datosApp_() {
     movimientos: movimientos,
     historial: historial,
     cuentas: leer('Cuentas al día', 'A1:D18'),
-    prestamos: leer('Préstamos', 'A1:H60'),
-    pantalla: leer('Pantalla', 'A1:F30'),
+    prestamos: leer('Préstamos', 'A1:I60'),
+    pantalla: leer('Pantalla', 'A1:F40'),
+    corte: ultimoCorte_(),
     porRevisar: porRevisar,
     recientes: recientes.reverse(),
     ajustes: aj.v, ajustesT: aj.t,
@@ -1092,12 +1111,121 @@ function cobro_(prestamoFila, monto, movFila) {
   return { ok: true, saldado: saldado, pendiente: Math.max(0, Math.round((devolver - cobrado) * 100) / 100) };
 }
 
+
+// ───────────────────────── Gasto rápido en efectivo ─────────────────────────
+function gastoEf_(monto, detalle, tipo) {
+  monto = Math.round(Number(monto) * 100) / 100;
+  if (!(monto > 0)) return { error: 'monto inválido' };
+  if (['Gasto', 'VIAS', 'Ingreso'].indexOf(tipo) < 0) tipo = 'Gasto';
+  detalle = String(detalle || '').trim().slice(0, 80) || (tipo === 'Ingreso' ? 'Ingreso en efectivo' : 'Gasto en efectivo');
+  const mov = SpreadsheetApp.getActive().getSheetByName('Movimientos'), ahora = new Date();
+  const efecto = tipo === 'Ingreso' ? monto : -monto;
+  mov.getRange(mov.getLastRow() + 1, 1, 1, 10).setValues([[ahora, Utilities.formatDate(ahora, LC.ZONA, 'HH:mm'), 'Efectivo', tipo, detalle, monto, efecto, 'App',
+    'EF' + Utilities.formatDate(ahora, LC.ZONA, 'yyMMddHHmmss'), tipo === 'VIAS' ? 'Fondos VIAS en efectivo (registrado en la app)' : 'Registrado en la app (efectivo)']]);
+  return { ok: true };
+}
+
+// ───────────────────────── Vencimiento de un préstamo ─────────────────────────
+// fecha 'yyyy-mm-dd' ('' la borra); devolver: monto total a devolver (con interés), opcional
+function vence_(fila, fecha, devolver) {
+  const h = hojaPrestamos_();
+  fila = Number(fila);
+  if (!(fila > 1 && fila < filaTotalPrestamos_(h))) return { error: 'préstamo inválido' };
+  if (h.getMaxColumns() < 9) h.insertColumnAfter(8);
+  if (!h.getRange(1, 9).getValue()) h.getRange(1, 9).setValue('Vence');
+  const c = h.getRange(fila, 9);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(fecha || ''));
+  if (m) { c.setValue(new Date(+m[1], +m[2] - 1, +m[3], 12)); c.setNumberFormat('dd/mm/yyyy'); }
+  else if (fecha === '') c.clearContent();
+  if (devolver != null && devolver !== '') {
+    const prestado = Number(h.getRange(fila, 2).getValue()) || 0, dv = Math.round(Number(devolver) * 100) / 100;
+    if (!(dv >= prestado)) return { error: 'el monto a devolver no puede ser menor que lo prestado' };
+    h.getRange(fila, 3).setValue(dv);
+  }
+  return { ok: true };
+}
+
+// ───────────────────────── Corte semanal desde la app ─────────────────────────
+function numD_(v) { if (typeof v === 'number') return v; const t = String(v || '').replace(/[^\d,.\-]/g, ''); return Number(t.indexOf(',') >= 0 ? t.replace(/\./g, '').replace(',', '.') : t) || 0; }
+
+function ultimoCorte_() {
+  const h = SpreadsheetApp.getActive().getSheetByName('Saldos'), n = h.getLastRow();
+  if (n < 2) return null;
+  const r = h.getRange(n, 1, 1, 22).getValues()[0];
+  if (!(r[0] instanceof Date)) return null;
+  return { fecha: Utilities.formatDate(r[0], LC.ZONA, 'dd/MM/yyyy HH:mm'), patLiq: r[13], patTotal: r[15], ingresos: r[16], gastoCalc: r[18], gastoReg: r[19], dif: r[20], pct: r[21] };
+}
+
+// s: { yape, bcp_pen, bcp_usd(US$), bbva_pen, bbva_usd(US$), sip_deb, sip_am, ef, io (deuda, positiva), ib_pen, ib_usd (US$) }
+function corte_(s) {
+  if (!s || typeof s !== 'object') return { error: 'datos incompletos' };
+  const campos = ['yape', 'bcp_pen', 'bcp_usd', 'bbva_pen', 'bbva_usd', 'sip_deb', 'sip_am', 'ef', 'io'];
+  const v = {};
+  for (const k of campos) { const x = Number(s[k]); if (!(x >= 0)) return { error: 'falta el saldo de ' + k }; v[k] = Math.round(x * 100) / 100; }
+  const ss = SpreadsheetApp.getActive(), sal = ss.getSheetByName('Saldos'), n = sal.getLastRow();
+  const prev = sal.getRange(n, 1, 1, 22).getValues()[0];
+  if (!(prev[0] instanceof Date)) return { error: 'no se encontró el corte anterior' };
+  const ahora = new Date();
+  if (ahora - prev[0] < 36e5) return { error: 'ya hay un corte de hace menos de una hora' };
+  const kv = {};
+  ss.getSheetByName('Pantalla').getRange('A1:B40').getValues().forEach(r => { if (r[0]) kv[String(r[0]).trim()] = r[1]; });
+  const tc = Number(kv.tc) || Number(prev[9]) || 3.5;
+  const hapiS = Math.round((Number(kv.hapi_mi_parte_usd) || 0) * tc * 100) / 100;
+  // Préstamos por cobrar a valor de capital: el interés cuenta como ingreso recién al cobrarse
+  const hp = hojaPrestamos_(), t = filaTotalPrestamos_(hp);
+  let prest = 0;
+  hp.getRange(2, 1, Math.max(1, t - 2), 5).getValues().forEach(r => {
+    const b = Number(r[1]) || 0, c = Number(r[2]) || 0, d = Number(r[3]) || 0, pend = c - d;
+    if (pend > 0.004) prest += pend - Math.max(0, (c - b) - Math.max(0, d - b));
+    else if (pend < -0.004) prest += pend;
+  });
+  prest = Math.round(prest * 100) / 100;
+  // Fondos VIAS dentro de sus cuentas (antes de que el nuevo corte cambie la fórmula)
+  let vias = 0;
+  ss.getSheetByName('Cuentas al d\u00eda').getRange('A1:B20').getValues().forEach(r => { if (/^fondos vias/i.test(String(r[0]))) vias = Number(r[1]) || 0; });
+  // Ingresos propios del periodo
+  const mov = ss.getSheetByName('Movimientos'), nm = mov.getLastRow();
+  let ing = 0;
+  if (nm > 1) mov.getRange(2, 1, nm - 1, 7).getValues().forEach(r => { if (r[3] === 'Ingreso' && r[0] instanceof Date && r[0] > prev[0] && r[0] <= ahora) ing += Number(r[6]) || 0; });
+  ing = Math.round(ing * 100) / 100;
+  // Aportes netos a Hapi de su parte (depósitos suyos − retiros suyos), en soles
+  let aportes = 0;
+  const hh = ss.getSheetByName('Hapi \u2013 operaciones');
+  if (hh && hh.getLastRow() > 1) hh.getRange(2, 1, hh.getLastRow() - 1, 9).getValues().forEach(r => {
+    const f = r[0] instanceof Date ? r[0] : null;
+    if (!f || f <= prev[0] || f > ahora || !/Mat[ií]as/.test(String(r[8]))) return;
+    if (r[1] === 'Dep\u00f3sito') aportes += (Number(r[5]) || 0) * tc;
+    if (r[1] === 'Retiro') aportes -= (Number(r[5]) || 0) * tc;
+  });
+  aportes = Math.round(aportes * 100) / 100;
+  const f = n + 1;
+  sal.getRange(f, 1, 1, 22).setValues([[ahora, v.bcp_pen, v.bcp_usd, v.bbva_pen, v.bbva_usd, v.yape, v.sip_deb, v.sip_am, v.ef, tc, -v.io, prest, vias,
+    '=IF(A' + f + '="","",B' + f + '+C' + f + '*J' + f + '+D' + f + '+E' + f + '*J' + f + '+F' + f + '+G' + f + '+H' + f + '+I' + f + '+K' + f + '+L' + f + '-M' + f + ')',
+    hapiS, '=IF(A' + f + '="","",N' + f + '+O' + f + ')', ing, aportes,
+    '=IF(A' + f + '="","",Q' + f + '-(N' + f + '-N' + n + ')-R' + f + ')',
+    '=IF(A' + f + '="","",-SUMIFS(Movimientos!$G:$G,Movimientos!$D:$D,"Gasto",Movimientos!$A:$A,">"&A' + n + ',Movimientos!$A:$A,"<="&A' + f + '))',
+    '=IF(A' + f + '="","",S' + f + '-T' + f + ')', '=IF(OR(A' + f + '="",Q' + f + '=0),"",S' + f + '/Q' + f + ')']]);
+  sal.getRange(f, 1, 1, 22).setNumberFormats([sal.getRange(n, 1, 1, 22).getNumberFormats()[0]]);
+  // Interbank (caja VIAS): saldo confirmado o, si no se dio, el estimado
+  const vu = ss.getSheetByName('VIAS UPC'), stamp = Utilities.formatDate(ahora, LC.ZONA, 'dd/MM/yyyy HH:mm');
+  const ibP = Number(s.ib_pen), ibU = Number(s.ib_usd);
+  let ibEstP = null, ibEstU = null;
+  ss.getSheetByName('Cuentas al d\u00eda').getRange('A2:D14').getValues().forEach(r => { const l = String(r[0]).toLowerCase();
+    if (l.indexOf('interbank') === 0 && l.indexOf('soles') >= 0) ibEstP = Number(r[3]) || 0;
+    if (l.indexOf('interbank') === 0 && l.indexOf('d\u00f3lares') >= 0) ibEstU = (Number(r[3]) || 0) / tc; });
+  const okP = s.ib_pen !== '' && s.ib_pen != null && ibP >= 0, okU = s.ib_usd !== '' && s.ib_usd != null && ibU >= 0;
+  vu.getRange('B4:C4').setValues([[okP ? ibP : (ibEstP || 0), (okP ? 'Confirmado ' : 'Estimado (no confirmado) al corte del ') + stamp + ' (corte semanal desde la app)']]);
+  vu.getRange('B5:C5').setValues([[okU ? ibU : Math.round((ibEstU || 0) * 100) / 100, (okU ? 'Confirmado ' : 'Estimado (no confirmado) al corte del ') + stamp + ' (corte semanal desde la app)']]);
+  SpreadsheetApp.flush();
+  return { ok: true, fila: f, corte: ultimoCorte_(), anterior: { patLiq: prev[13], patTotal: prev[15] } };
+}
+
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
 
 return {
-  version: '2026-12-11.1',
+  version: '2026-12-22.1',
   doPost: doPost_,
   doGet: doGet_,
   procesarTodo: procesarTodo_,
