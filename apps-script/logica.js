@@ -422,6 +422,61 @@ function alertas_(ss) {
   });
 }
 
+// ───────────────────────── Niveles de venta y stop de las acciones de Hapi ─────────────────────────
+// Hoja «Niveles»: A Ticker · B Costo promedio (US$) · C Venta 1 · D Venta 2 · E Stop (%) · F Aviso antes del stop (%) · G Aviso cerca de venta (%)
+// Precios: Pantalla!D:G (Google Finance, ≈20 min de retraso). Es una guía y un aviso; el precio oficial es el de Hapi.
+function estadoNivel_(precio, n) {
+  if (!(precio > 0) || !(n.costo > 0)) return null;
+  const stopPx = n.stopPct > 0 ? n.costo * (1 - n.stopPct / 100) : 0;
+  const avisoPx = n.avisoPct > 0 ? n.costo * (1 - n.avisoPct / 100) : 0;
+  const ventas = [n.v1, n.v2].filter(v => v > 0);
+  if (stopPx && precio <= stopPx) return { est: 'stop', sev: 4, nivel: stopPx };
+  if (avisoPx && precio <= avisoPx) return { est: 'aviso', sev: 3, nivel: avisoPx, stopPx: stopPx };
+  const tocado = ventas.filter(v => precio >= v).pop();
+  if (tocado) return { est: 'venta', sev: 3, nivel: tocado };
+  const cerca = ventas.filter(v => n.ventaCercaPct > 0 && precio >= v * (1 - n.ventaCercaPct / 100))[0];
+  if (cerca) return { est: 'cerca', sev: 2, nivel: cerca };
+  return { est: 'normal', sev: 0 };
+}
+
+function nivelesAcciones_(ss) {
+  const hn = ss.getSheetByName('Niveles'), pan = ss.getSheetByName('Pantalla');
+  if (!hn || !pan) return;
+  const px = {};
+  pan.getRange('D2:G40').getValues().forEach(r => {
+    const t = String(r[0] || '').trim().toUpperCase();
+    if (t) px[t] = { acc: numD_(r[1]), vivo: numD_(r[2]), resp: numD_(r[3]) };
+  });
+  const props = PropertiesService.getScriptProperties(), ahora = Date.now();
+  const fmt = x => 'US$ ' + Number(x).toFixed(2);
+  hn.getRange('A2:G20').getValues().forEach(r => {
+    const tk = String(r[0] || '').trim().toUpperCase();
+    const p = px[tk];
+    if (!tk || !p || !(p.acc > 0.00001)) return;
+    // Si Google Finance falló, la hoja muestra el precio de respaldo: no se avisa con un precio viejo
+    if (!(p.vivo > 0) || p.vivo === p.resp) return;
+    const n = { costo: numD_(r[1]), v1: numD_(r[2]), v2: numD_(r[3]), stopPct: numD_(r[4]), avisoPct: numD_(r[5]), ventaCercaPct: numD_(r[6]) };
+    const e = estadoNivel_(p.vivo, n);
+    if (!e) return;
+    const kEst = 'niv_est_' + tk, previo = props.getProperty(kEst) || 'normal';
+    if (e.est === previo) return;
+    props.setProperty(kEst, e.est);
+    if (e.est === 'normal') return;
+    const kT = 'niv_t_' + tk + '_' + e.est, ult = Number(props.getProperty(kT)) || 0;
+    if (ahora - ult < 12 * 36e5) return;                  // el mismo aviso no se repite antes de 12 horas
+    props.setProperty(kT, String(ahora));
+    const dif = (p.vivo / n.costo - 1) * 100;
+    const base = 'Precio (Google Finance, con retraso): ' + fmt(p.vivo) + ' · costo promedio ' + fmt(n.costo) + ' (' + (dif >= 0 ? '+' : '') + dif.toFixed(1) + ' %).';
+    const textos = {
+      stop:  ['Stop alcanzado: ' + tk, 'Señor:\n\n' + tk + ' llegó a su stop de ' + fmt(e.nivel) + ' (−' + n.stopPct + ' % del costo promedio). ' + base + '\nVerifique el precio en Hapi y decida; ninguna orden stop está colocada.\n\nJ.A.R.V.I.S. · App Patrimonio', 4],
+      aviso: ['Aviso de stop: ' + tk + ' cayó ' + n.avisoPct + ' %', 'Señor:\n\n' + tk + ' bajó más de ' + n.avisoPct + ' % respecto a su costo promedio. ' + base + '\nSu stop de ' + n.stopPct + ' % está en ' + fmt(e.stopPx) + '.\n\nJ.A.R.V.I.S. · App Patrimonio', 3],
+      venta: ['Nivel de venta alcanzado: ' + tk, 'Señor:\n\n' + tk + ' alcanzó su nivel de venta de ' + fmt(e.nivel) + '. ' + base + '\nSi la orden límite está colocada en Hapi, debería ejecutarse; confírmelo en la app.\n\nJ.A.R.V.I.S. · App Patrimonio', 3],
+      cerca: ['Cerca de su nivel de venta: ' + tk, 'Señor:\n\n' + tk + ' está a menos de ' + n.ventaCercaPct + ' % de su nivel de venta de ' + fmt(e.nivel) + '. ' + base + '\n\nJ.A.R.V.I.S. · App Patrimonio', 2]
+    }[e.est];
+    aviso_(ss, textos[2], textos[0], textos[1]);
+  });
+}
+
 // ───────────────────────── Configuración ─────────────────────────
 const LC = {
   INICIO: '2026-12-06 00:00',                    // Hora de Lima: no se procesa nada anterior
@@ -455,6 +510,7 @@ function procesarTodo_() {
     try { fotoDiaria_(ctx.ss); } catch (e) { console.log('fotoDiaria: ' + e.message); }
     try { emparejarInterbank_(ctx.ss); } catch (e) { console.log('emparejar: ' + e.message); }
     try { alertas_(ctx.ss); } catch (e) { console.log('alertas: ' + e.message); }
+    try { nivelesAcciones_(ctx.ss); } catch (e) { console.log('niveles: ' + e.message); }
   } finally {
     lock.releaseLock();
   }
@@ -1023,6 +1079,7 @@ function datosApp_() {
     cuentas: leer('Cuentas al día', 'A1:D18'),
     prestamos: leer('Préstamos', 'A1:I60'),
     pantalla: leer('Pantalla', 'A1:F40'),
+    niveles: ss.getSheetByName('Niveles') ? leer('Niveles', 'A1:G20') : null,
     corte: ultimoCorte_(),
     porRevisar: porRevisar,
     recientes: recientes.reverse(),
@@ -1256,7 +1313,7 @@ function json_(o) {
 }
 
 return {
-  version: '2026-12-22.1',
+  version: '2026-12-24.1',
   doPost: doPost_,
   doGet: doGet_,
   procesarTodo: procesarTodo_,

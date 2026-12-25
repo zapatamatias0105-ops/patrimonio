@@ -105,6 +105,8 @@ button{font:inherit;color:inherit;cursor:pointer;border:none;background:none;pad
 .hday{font-size:11px;font-weight:600;letter-spacing:.06em;color:#64748B;padding:14px 4px 4px;text-transform:uppercase}
 .evo svg{display:block;width:100%;overflow:visible}
 .evo .tip{position:absolute;pointer-events:none;background:#0B0E13;border:1px solid #2A3342;border-radius:10px;padding:6px 10px;font-size:12px;white-space:nowrap;transform:translate(-50%,-110%);transition:opacity .15s}
+@keyframes parp{0%,100%{opacity:1}50%{opacity:.3}}
+.item.parp .t1,.item.parp .am,.item.parp svg{animation:parp 1.2s ease-in-out infinite}
 @keyframes popIn{from{opacity:0;transform:scale(.96) translateY(8px)}to{opacity:1;transform:none}}
 @keyframes popOut{from{opacity:1;transform:none}to{opacity:0;transform:scale(.97)}}
 .overlay{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:flex-end;z-index:10}
@@ -350,7 +352,7 @@ var S = {
   mode: load('pt-hapi-modo', 'mine'), editing:false, sheet:null, showPicker:false, hsv:null, cobro:null, revisar:[], recientes:[], movs:[], hist:[], evo: load('pt-evo', { serie:'total', rango:'30' }), hf: { q:'', cuenta:'', tipo:'', periodo:'30' }, iof: { ciclo:'0', tipo:'' }
 };
 if (!S.cu.ent) S.cu.ent = {}; if (!S.cu.sub) S.cu.sub = {};
-var raw = { cuentas:null, prestamos:null, pantalla:null };
+var raw = { cuentas:null, prestamos:null, pantalla:null, niveles:null };
 
 function nameOf(e){ return (S.cu.ent[e.id] && S.cu.ent[e.id].name) || e.name; }
 function colorOf(e){ return (S.cu.ent[e.id] && S.cu.ent[e.id].color) || e.color; }
@@ -409,6 +411,12 @@ function rebuild(){
     if (pos.length) d.hapi.pos = pos;
     d.ioCiclo = { previo: num(kv.io_consumo_previo), consumo: num(kv.io_consumo_ciclo), periodo: kv.io_ciclo ? String(kv.io_ciclo) : '', pago: kv.io_pago_limite ? String(kv.io_pago_limite) : '' };
   }
+  // Niveles de venta y stop por acción (hoja «Niveles»): costo promedio, ventas, stop y avisos
+  d.niv = {};
+  if (raw.niveles) raw.niveles.slice(1).forEach(function (r) {
+    var tk = String(r[0] || '').trim().toUpperCase(); if (!tk) return;
+    d.niv[tk] = { costo:num(r[1]), v1:num(r[2]), v2:num(r[3]), stopPct:num(r[4]), avisoPct:num(r[5]), cercaPct:num(r[6]) };
+  });
   // Los fondos VIAS que estén en sus cuentas se restan de Yape (donde suelen estar)
   d.subs.yape = (d.subs.yape || 0) - (d.viasPers || 0);
   S.data = d; S.live = ok === 3; S.updated = new Date();
@@ -429,6 +437,19 @@ function node(key, parent, html, act, id){
   return nodes[key];
 }
 var DOT_SVG = '<svg width="16" height="16" viewBox="-1 -1 16 16" aria-hidden="true" style="display:block;flex-shrink:0;overflow:visible"><circle cx="7" cy="7" r="7"/><path d="M0.8 7 A6.2 6.2 0 0 1 13.2 7 Z" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+function nivelEstado(sym, precio){
+  var n = S.data && S.data.niv && S.data.niv[sym];
+  if (!n || !(precio > 0) || !(n.costo > 0)) return null;
+  var stopPx = n.stopPct > 0 ? n.costo*(1-n.stopPct/100) : 0, avisoPx = n.avisoPct > 0 ? n.costo*(1-n.avisoPct/100) : 0;
+  var ventas = [n.v1, n.v2].filter(function(v){ return v > 0; });
+  if (stopPx && precio <= stopPx) return { est:'stop', color:'#F87171', blink:true, txt:'STOP −' + n.stopPct + ' % · $' + stopPx.toFixed(2) };
+  if (avisoPx && precio <= avisoPx) return { est:'aviso', color:'#FBBF24', blink:false, txt:'Aviso −' + n.avisoPct + ' % · $' + stopPx.toFixed(2) };
+  var tocado = ventas.filter(function(v){ return precio >= v; }).pop();
+  if (tocado) return { est:'venta', color:'#4ADE80', blink:true, txt:'Venta $' + tocado + ' alcanzada' };
+  var cerca = ventas.filter(function(v){ return n.cercaPct > 0 && precio >= v*(1-n.cercaPct/100); })[0];
+  if (cerca) return { est:'cerca', color:'#4ADE80', blink:false, txt:'Cerca venta $' + cerca + ' · ' + ((cerca/precio-1)*100).toFixed(1) + ' %' };
+  return null;
+}
 var ROW_HTML = DOT_SVG + '<span class="grow"><span class="t1"></span><span class="t2"></span></span><span class="pc"></span><span class="am"></span>';
 var PIE_BG = '#121821';
 function pieSlice(cx, cy, r, a0, a1){
@@ -545,6 +566,9 @@ function update(fromAnim){
     var p = shown('tp_'+t.sym, (t.on && tkSum>0) ? t.value/tkSum*100 : 0);
     pc.textContent = t.on ? p.toFixed(1)+' %' : '—'; pc.style.color = t.on ? '#94A3B8' : '#3A4352';
     am.textContent = usd(shown('tk_'+t.sym, t.value*f)); am.style.color = t.on ? '#F1F5F9' : '#4B5563';
+    var nv = (t.on && !t.cash) ? nivelEstado(t.sym, t.ref) : null;   // aviso de nivel de venta / stop (precio de Google Finance)
+    b.classList.toggle('parp', !!(nv && nv.blink));
+    if (nv) { t1.style.color = nv.color; t2.textContent = ''; var sp = document.createElement('span'); sp.style.color = nv.color; sp.style.fontWeight = '600'; sp.textContent = nv.txt; t2.appendChild(sp); }
     b.setAttribute('aria-label', (t.on?'Excluir ':'Incluir ')+(t.cash?'efectivo':t.sym));
     var w = (t.on && tkSum>0) ? t.value/tkSum*100 : 0, left = 0, k;
     if (w > 0) { for (k=0;k<ton.length&&ton[k]!==t;k++) left += ton[k].value/tkSum*100; } else { for (k=0;k<ton.length&&ton[k].value>=t.value;k++) left += ton[k].value/tkSum*100; }
@@ -1107,7 +1131,7 @@ function applyRemote(o, t){
   SY.last = JSON.stringify(prefs());
 }
 function aplicarDatos(j, desdeCache){
-  raw.cuentas = j.cuentas || null; raw.prestamos = j.prestamos || null; raw.pantalla = j.pantalla || null;
+  raw.cuentas = j.cuentas || null; raw.prestamos = j.prestamos || null; raw.pantalla = j.pantalla || null; raw.niveles = j.niveles || null;
   S.corteInfo = j.corte || S.corteInfo || null;
   S.revisar = j.porRevisar || []; S.recientes = j.recientes || []; S.movs = j.movimientos || []; S.hist = j.historial || [];
   var localT = load('pt-sync-t', 0);
