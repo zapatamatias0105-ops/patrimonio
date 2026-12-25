@@ -983,11 +983,35 @@ function fotoDiaria_(ss) {
   const n = h.getLastRow();
   if (n >= 2) {
     const ult = h.getRange(n, 1).getValue();
-    if (ult instanceof Date && Utilities.formatDate(ult, LC.ZONA, 'yyyy-MM-dd') === hoy) { h.getRange(n, 1, 1, 10).setValues([fila]); return; }
+    if (ult instanceof Date && Utilities.formatDate(ult, LC.ZONA, 'yyyy-MM-dd') === hoy) { h.getRange(n, 1, 1, 10).setValues([fila]); rehacerLiquidez_(ss, h, liq); return; }
   }
   h.getRange(n + 1, 1, 1, 10).setValues([fila]);
   h.getRange(n + 1, 1).setNumberFormat('dd/mm/yyyy');
   h.getRange(n + 1, 10).setNumberFormat('dd/mm/yyyy hh:mm');
+  rehacerLiquidez_(ss, h, liq);
+}
+
+// Movimientos anotados con fecha pasada (p. ej. gastos dictados después) corrigen la liquidez de los 7 días anteriores,
+// para que la gráfica muestre cada cambio en su día. La liquidez de cada día = la de hoy − lo ocurrido después de ese día.
+function rehacerLiquidez_(ss, h, liqHoy) {
+  const n = h.getLastRow();
+  if (n < 3) return;
+  const desde = Math.max(2, n - 7), filas = h.getRange(desde, 1, n - desde, 7).getValues();
+  const mov = ss.getSheetByName('Movimientos'), nm = mov.getLastRow();
+  if (nm < 2) return;
+  const liquida = c => /^(yape|bcp|sip|bbva|efectivo)/i.test(String(c));
+  const movs = mov.getRange(2, 1, nm - 1, 7).getValues().filter(r => r[0] instanceof Date && liquida(r[2]) && r[3] !== 'VIAS');
+  filas.forEach((r, i) => {
+    if (!(r[0] instanceof Date)) return;
+    const fin = new Date(r[0].getTime() + 864e5);
+    const despues = movs.reduce((a, m) => a + (m[0] >= fin ? (Number(m[6]) || 0) : 0), 0);
+    const liq = r2_(liqHoy - despues);
+    if (Math.abs(liq - (Number(r[1]) || 0)) < 0.005) return;
+    const pl = r2_(liq + (Number(r[2]) || 0) + (Number(r[3]) || 0));
+    h.getRange(desde + i, 2).setValue(liq);
+    h.getRange(desde + i, 5).setValue(pl);
+    h.getRange(desde + i, 7).setValue(r2_(pl + (Number(r[5]) || 0)));
+  });
 }
 
 // ───────────────────────── Utilidades ─────────────────────────
