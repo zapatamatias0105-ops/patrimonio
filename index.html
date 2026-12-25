@@ -106,7 +106,11 @@ button{font:inherit;color:inherit;cursor:pointer;border:none;background:none;pad
 .evo svg{display:block;width:100%;overflow:visible}
 .evo .tip{position:absolute;pointer-events:none;background:#0B0E13;border:1px solid #2A3342;border-radius:10px;padding:6px 10px;font-size:12px;white-space:nowrap;transform:translate(-50%,-110%);transition:opacity .15s}
 @keyframes parp{0%,100%{opacity:1}50%{opacity:.3}}
-.item.parp .t1,.item.parp .am,.item.parp svg{animation:parp 1.2s ease-in-out infinite}
+.item.nv::after{content:"";position:absolute;inset:0;border-radius:12px;border:2px solid var(--nc);box-shadow:0 0 12px var(--nc);pointer-events:none;animation:pulsoNv 2.6s ease-in-out infinite}
+.item.nv-venta::after{animation-duration:2.2s}
+.item.nv-stop::after{animation-duration:1.6s}
+@keyframes pulsoNv{0%,100%{opacity:.2}50%{opacity:1}}
+.item .t1 .px{font-size:12px;font-weight:500;color:#94A3B8;margin-left:8px}
 @keyframes popIn{from{opacity:0;transform:scale(.96) translateY(8px)}to{opacity:1;transform:none}}
 @keyframes popOut{from{opacity:1;transform:none}to{opacity:0;transform:scale(.97)}}
 .overlay{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:flex-end;z-index:10}
@@ -443,12 +447,12 @@ function nivelEstado(sym, precio){
   if (!n || !(precio > 0) || !(n.costo > 0)) return null;
   var stopPx = n.stopPct > 0 ? n.costo*(1-n.stopPct/100) : 0, avisoPx = n.avisoPct > 0 ? n.costo*(1-n.avisoPct/100) : 0;
   var ventas = [n.v1, n.v2].filter(function(v){ return v > 0; });
-  if (stopPx && precio <= stopPx) return { est:'stop', color:'#F87171', blink:true, txt:'STOP −' + n.stopPct + ' % · $' + stopPx.toFixed(2) };
-  if (avisoPx && precio <= avisoPx) return { est:'aviso', color:'#FBBF24', blink:false, txt:'Aviso −' + n.avisoPct + ' % · $' + stopPx.toFixed(2) };
+  if (stopPx && precio <= stopPx) return { est:'stop', color:'#F87171', blink:true, txt:'STOP · $' + stopPx.toFixed(2) };
+  if (avisoPx && precio <= avisoPx) return { est:'aviso', color:'#FBBF24', blink:false, txt:'Aviso · stop $' + stopPx.toFixed(0) };
   var tocado = ventas.filter(function(v){ return precio >= v; }).pop();
-  if (tocado) return { est:'venta', color:'#4ADE80', blink:true, txt:'Venta $' + tocado + ' alcanzada' };
+  if (tocado) return { est:'venta', color:'#4ADE80', blink:true, txt:'Vender · $' + tocado };
   var cerca = ventas.filter(function(v){ return n.cercaPct > 0 && precio >= v*(1-n.cercaPct/100); })[0];
-  if (cerca) return { est:'cerca', color:'#4ADE80', blink:false, txt:'Cerca venta $' + cerca + ' · ' + ((cerca/precio-1)*100).toFixed(1) + ' %' };
+  if (cerca) return { est:'cerca', color:'#4ADE80', blink:false, txt:'Cerca · $' + cerca };
   return null;
 }
 var ROW_HTML = DOT_SVG + '<span class="grow"><span class="t1"></span><span class="t2"></span></span><span class="pc"></span><span class="am"></span>';
@@ -562,13 +566,13 @@ function update(fromAnim){
     b.style.top = (trank[t.sym]*52)+'px'; b.style.height = '50px'; b.style.background = t.on ? 'transparent' : '#0E131B';
     var svg = b.firstChild, col = t.on ? t.color : '#2A3342'; svg.firstChild.setAttribute('fill', col); svg.lastChild.setAttribute('fill', col); svg.lastChild.setAttribute('stroke', col);
     var t1 = b.querySelector('.t1'), t2 = b.querySelector('.t2'), pc = b.querySelector('.pc'), am = b.querySelector('.am');
-    t1.textContent = t.cash ? 'Efectivo' : t.sym; t1.style.fontWeight = '600'; t1.style.color = t.on ? '#F1F5F9' : '#4B5563';
+    t1.textContent = t.cash ? 'Efectivo' : t.sym; if (!t.cash && t.ref > 0) { var pxs = document.createElement('span'); pxs.className = 'px'; pxs.textContent = '$' + t.ref.toLocaleString('en-US', { minimumFractionDigits:2, maximumFractionDigits:2 }); t1.appendChild(pxs); } t1.style.fontWeight = '600'; t1.style.color = t.on ? '#F1F5F9' : '#4B5563';
     t2.textContent = t.cash ? 'Para comprar' : qtyFmt(shown('tq_'+t.sym, t.qty*f)) + ' acciones'; t2.style.color = t.on ? '#94A3B8' : '#3A4352';
     var p = shown('tp_'+t.sym, (t.on && tkSum>0) ? t.value/tkSum*100 : 0);
     pc.textContent = t.on ? p.toFixed(1)+' %' : '—'; pc.style.color = t.on ? '#94A3B8' : '#3A4352';
     am.textContent = usd(shown('tk_'+t.sym, t.value*f)); am.style.color = t.on ? '#F1F5F9' : '#4B5563';
     var nv = (t.on && !t.cash) ? nivelEstado(t.sym, t.ref) : null;   // aviso de nivel de venta / stop (precio de Google Finance)
-    b.classList.toggle('parp', !!(nv && nv.blink));
+    ['cerca','venta','aviso','stop'].forEach(function(k){ b.classList.toggle('nv-'+k, !!(nv && nv.est === k)); }); b.classList.toggle('nv', !!nv); if (nv) b.style.setProperty('--nc', nv.color);
     if (nv) { t1.style.color = nv.color; t2.textContent = ''; var sp = document.createElement('span'); sp.style.color = nv.color; sp.style.fontWeight = '600'; sp.textContent = nv.txt; t2.appendChild(sp); }
     b.setAttribute('aria-label', (t.on?'Excluir ':'Incluir ')+(t.cash?'efectivo':t.sym));
     var w = (t.on && tkSum>0) ? t.value/tkSum*100 : 0, left = 0, k;
