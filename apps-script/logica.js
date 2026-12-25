@@ -1049,10 +1049,37 @@ function manejarApp_(d) {
     if (d.accion === 'gastoEf') return json_(gastoEf_(d.monto, d.detalle, d.tipo));
     if (d.accion === 'vence') return json_(vence_(d.fila, d.fecha, d.devolver));
     if (d.accion === 'corte') return json_(corte_(d.s));
+    if (d.accion === 'niveles') return json_(guardarNiveles_(d.filas));
     return json_({ error: 'accion desconocida' });
   } finally {
     lock.releaseLock();
   }
+}
+
+// Niveles de venta y stop: la app envía la lista completa y se reescribe la hoja «Niveles» (A2:G20)
+function guardarNiveles_(filas) {
+  if (!Array.isArray(filas)) return { error: 'datos inválidos' };
+  if (filas.length > 19) return { error: 'Máximo 19 acciones' };
+  const ss = SpreadsheetApp.getActive(), h = ss.getSheetByName('Niveles');
+  if (!h) return { error: 'No existe la hoja «Niveles»' };
+  const num = v => { if (v === '' || v == null) return ''; const x = Number(String(v).replace(',', '.')); return isFinite(x) && x >= 0 ? x : NaN; };
+  const salida = [], vistos = {};
+  for (let i = 0; i < filas.length; i++) {
+    const f = filas[i] || {};
+    const tk = String(f.tk || '').trim().toUpperCase();
+    if (!tk) continue;
+    if (!/^[A-Z][A-Z0-9.\-]{0,9}$/.test(tk)) return { error: 'Ticker no válido: ' + tk };
+    if (vistos[tk]) return { error: 'Ticker repetido: ' + tk };
+    vistos[tk] = 1;
+    const v = [f.costo, f.v1, f.v2, f.stop, f.aviso, f.cerca].map(num);
+    if (v.some(x => x !== x)) return { error: 'Revise los números de ' + tk };
+    if (!(v[0] > 0)) return { error: 'Falta el costo promedio de ' + tk };
+    if ((v[3] !== '' && v[3] > 90) || (v[4] !== '' && v[4] > 90) || (v[5] !== '' && v[5] > 90)) return { error: 'Los porcentajes de ' + tk + ' deben ser 90 o menos' };
+    salida.push([tk].concat(v));
+  }
+  h.getRange('A2:G20').clearContent();
+  if (salida.length) h.getRange(2, 1, salida.length, 7).setValues(salida);
+  return { ok: true, filas: salida.length };
 }
 
 function datosApp_() {
@@ -1313,7 +1340,7 @@ function json_(o) {
 }
 
 return {
-  version: '2026-12-24.1',
+  version: '2026-12-24.2',
   doPost: doPost_,
   doGet: doGet_,
   procesarTodo: procesarTodo_,

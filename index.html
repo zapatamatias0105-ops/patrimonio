@@ -137,6 +137,7 @@ button{font:inherit;color:inherit;cursor:pointer;border:none;background:none;pad
 .dias{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:#1E2734;color:#94A3B8;white-space:nowrap}
 .dias.vieja{background:rgba(251,191,36,.18);color:#FBBF24}
 .field input{height:44px;padding:0 12px;border:1px solid #2A3342;border-radius:12px;background:#0F141C;color:#F1F5F9;font:500 15px Inter,sans-serif}
+.nivbtn{height:32px;padding:0 12px;border-radius:999px;background:#1B2330;border:1px solid #2A3342;color:#CBD5E1;font:600 13px Inter,sans-serif}
 .sw{width:34px;height:34px;border-radius:999px}
 .qbar{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 @media (min-width:980px){ .qbar{display:flex} }
@@ -219,7 +220,7 @@ button{font:inherit;color:inherit;cursor:pointer;border:none;background:none;pad
   <section class="card">
     <div class="between" style="align-items:center">
       <h2 class="h2">INVERSIÓN · HAPI</h2>
-      <div class="pill"><button id="mMine" data-act="mode" data-id="mine">Mi parte</button><button id="mTotal" data-act="mode" data-id="total">Total</button></div>
+      <div class="row" style="gap:8px"><button class="nivbtn" data-act="nivOpen" aria-label="Niveles de venta y stop">Niveles</button><div class="pill"><button id="mMine" data-act="mode" data-id="mine">Mi parte</button><button id="mTotal" data-act="mode" data-id="total">Total</button></div></div>
     </div>
     <div class="between"><span id="hPen" class="disp" style="font-size:26px"></span><span id="hUsd" class="muted" style="font-size:13px;white-space:nowrap"></span></div>
     <div id="ownBox" style="display:none;flex-direction:column;gap:6px">
@@ -616,7 +617,7 @@ function update(fromAnim){
 }
 
 // ── paneles ──
-function closeSheet(){ S.venc = null; S.gef = null; S.corteRes = null; S.cobro = null; S.nuevo = null; S.pago = null; S.div = null; S.movSub = null; var host = $('overlayHost'); var ov = host.firstChild; if (!ov) return; ov.classList.add('closing'); setTimeout(function(){ host.innerHTML=''; S.sheet=null; S.showPicker=false; S.hsv=null; }, 230); }
+function closeSheet(){ S.venc = null; S.gef = null; S.corteRes = null; S.cobro = null; S.nuevo = null; S.pago = null; S.div = null; S.movSub = null; S.niv = null; var host = $('overlayHost'); var ov = host.firstChild; if (!ov) return; ov.classList.add('closing'); setTimeout(function(){ host.innerHTML=''; S.sheet=null; S.showPicker=false; S.hsv=null; }, 230); }
 function openSheet(kind, id){ S.sheet = { kind:kind, id:id }; S.showPicker = false; S.hsv = null; renderSheet(); }
 function renderSheet(){
   var d = S.data, TC = d.tc, sh = S.sheet; if (!sh) return;
@@ -699,6 +700,7 @@ function renderSheet(){
   if (sh.kind === 'gef') { var o5 = hojaGef(); title = o5.t; hint = o5.h; body = o5.b; foot = ''; }
   if (sh.kind === 'corte') { var o6 = hojaCorte(); title = o6.t; hint = o6.h; body = o6.b; foot = ''; }
   if (sh.kind === 'seg') { var o7 = hojaSeg(); title = o7.t; hint = o7.h; body = o7.b; foot = ''; }
+  if (sh.kind === 'niveles') { var o8 = hojaNiveles(); title = o8.t; hint = o8.h; body = o8.b; foot = ''; }
   if (sh.kind === 'efectivo') { var o4 = hojaEfectivo(); title = o4.t; hint = o4.h; body = o4.b; foot = ''; }
   if (sh.kind === 'mov') { var o2 = hojaMov(sh.id); title = o2.t; hint = o2.h; body = o2.b; foot = o2.f || ''; }
   var html = '<div class="overlay"><button class="backdrop" data-act="close" aria-label="Cerrar panel"></button><div class="sheet'+(sh.kind==='sheet'&&sh.id==='actividad'?' wide':'')+'" role="dialog" aria-modal="true"><div class="grab"></div>' +
@@ -834,6 +836,36 @@ function hojaSeg(){
     '<span id="nvErr" style="font-size:12px;color:#FCA5A5;min-height:16px"></span><div class="btnrow">' + (on ? '<button class="pri" data-act="lockNow">Bloquear ahora</button><button data-act="lockOff">Desactivar</button>' : '<button class="pri" data-act="lockOn">Activar con mi huella</button>') + '</div>' +
     '<span class="muted" style="font-size:11px;line-height:1.5;padding-top:6px">La huella nunca sale de su celular: la verifica el propio teléfono. El bloqueo protege la pantalla de la app en este dispositivo; la clave de su servicio de datos sigue guardada solo aquí.</span>';
   return { t: 'Seguridad', h: '', b: b };
+}
+var NIV_CAMPOS = ['tk','costo','v1','v2','stop','aviso','cerca'];
+function nivFilas(){
+  var d = S.data, out = [], vistos = {}, f = function(x){ return x > 0 ? String(x) : ''; };
+  Object.keys(d.niv || {}).forEach(function(tk){ var n = d.niv[tk]; vistos[tk] = 1; out.push({ tk:tk, costo:f(n.costo), v1:f(n.v1), v2:f(n.v2), stop:f(n.stopPct), aviso:f(n.avisoPct), cerca:f(n.cercaPct) }); });
+  ((d.hapi && d.hapi.pos) || []).forEach(function(p){ var tk = String(p[0]).toUpperCase(); if (!vistos[tk]) { vistos[tk] = 1; out.push({ tk:tk, costo:'', v1:'', v2:'', stop:'10', aviso:'5', cerca:'3' }); } });
+  return out;
+}
+function nivCollect(){ if (!S.niv) return; S.niv.forEach(function(r, i){ NIV_CAMPOS.forEach(function(c){ var el = $('nv_'+i+'_'+c); if (el) r[c] = el.value.trim(); }); }); }
+function hojaNiveles(){
+  var d = S.data, px = {};
+  ((d.hapi && d.hapi.pos) || []).forEach(function(p){ px[String(p[0]).toUpperCase()] = p[2]; });
+  var inp = function(i, c, lab, val){ return '<label class="field">'+lab+'<input id="nv_'+i+'_'+c+'" type="text" inputmode="decimal" autocomplete="off" style="width:100%;min-width:0;box-sizing:border-box" value="'+esc(val)+'"></label>'; };
+  var b = S.niv.map(function(r, i){
+    var precio = px[String(r.tk).toUpperCase()], costo = parseFloat(String(r.costo).replace(',', '.')), info = '';
+    if (precio > 0) { info = 'Precio $' + precio.toFixed(2);
+      if (costo > 0) { var cur = (precio/costo - 1)*100, st = parseFloat(String(r.stop).replace(',', '.')), av = parseFloat(String(r.aviso).replace(',', '.'));
+        info += ' · ' + (cur >= 0 ? '+' : '−') + Math.abs(cur).toFixed(1) + ' % del costo';
+        if (st > 0) info += ' · stop $' + (costo*(1 - st/100)).toFixed(2);
+        if (av > 0) info += ' · aviso $' + (costo*(1 - av/100)).toFixed(2); } }
+    return '<div class="rv"><div class="between" style="align-items:flex-end;gap:10px"><label class="field" style="flex:1;min-width:0">Acción<input id="nv_'+i+'_tk" type="text" autocomplete="off" autocapitalize="characters" style="width:100%;min-width:0;box-sizing:border-box" value="'+esc(r.tk)+'" placeholder="Ej.: AAPL"></label>' +
+      '<button class="nivbtn" data-act="nivDel" data-id="'+i+'" aria-label="Quitar '+esc(r.tk || 'fila')+'">Quitar</button></div>' +
+      (info ? '<span class="muted" style="font-size:12px">'+esc(info)+'</span>' : '') +
+      '<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px">' +
+        inp(i,'costo','Costo promedio (US$)',r.costo) + inp(i,'v1','Venta 1 (US$)',r.v1) + inp(i,'v2','Venta 2 (US$, opcional)',r.v2) + inp(i,'stop','Stop (% bajo el costo)',r.stop) +
+        inp(i,'aviso','Aviso previo al stop (%)',r.aviso) + inp(i,'cerca','Aviso cerca de venta (%)',r.cerca) + '</div></div>';
+  }).join('') +
+    '<div class="btnrow" style="padding-top:4px"><button data-act="nivAdd">+ Añadir acción</button></div>' +
+    '<span id="nvErr" style="font-size:12px;color:#FCA5A5;min-height:16px"></span><div class="btnrow"><button class="pri" data-act="nivOk">Guardar niveles</button></div>';
+  return { t: 'Niveles de venta y stop', h: 'Los avisos usan el precio de Google Finance (≈ 20 min de retraso) y se evalúan cada 5 minutos', b: b };
 }
 function hojaEfectivo(){
   var act = S.data.subs.ef || 0;
@@ -1080,6 +1112,12 @@ document.addEventListener('click', function(ev){
   else if (act === 'lockOn') lockActivar(b);
   else if (act === 'lockOff') lockDesactivar(b);
   else if (act === 'lockNow') { closeSheet(); lockMostrar(); }
+  else if (act === 'nivOpen') { S.niv = nivFilas(); openSheet('niveles'); }
+  else if (act === 'nivAdd') { nivCollect(); if (S.niv.length >= 19) return alertaLocal('Máximo 19 acciones.'); S.niv.push({ tk:'', costo:'', v1:'', v2:'', stop:'10', aviso:'5', cerca:'3' }); renderSheet(); var nx = $('nv_'+(S.niv.length-1)+'_tk'); if (nx) nx.focus(); }
+  else if (act === 'nivDel') { nivCollect(); S.niv.splice(+id, 1); renderSheet(); }
+  else if (act === 'nivOk') { nivCollect();
+    var fl = S.niv.filter(function(r){ return r.tk; }).map(function(r){ var o = { tk:r.tk.toUpperCase() }; ['costo','v1','v2','stop','aviso','cerca'].forEach(function(c){ o[c] = String(r[c]).replace(',', '.'); }); return o; });
+    enviar(b, { accion:'niveles', filas: fl }, function(){ S.niv = null; S.sheet = null; }).then(function(){ if (!S.sheet) { var hh = $('overlayHost'); hh.innerHTML = ''; } }); }
   else if (act === 'efOpen') { S.sheet = { kind:'efectivo', from:'actividad' }; renderSheet(); }
   else if (act === 'efBack') { openSheet('sheet', 'actividad'); }
   else if (act === 'efOk') { var es = parseFloat($('efSaldo').value); if (!(es >= 0)) return alertaLocal('Escriba el total de su efectivo.');
