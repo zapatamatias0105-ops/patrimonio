@@ -313,7 +313,7 @@ var SHEET_ID = '1CUpVQzwVlTmuEa1ECOGOcnrifVi1_13GI0Vs4eWfFfo';
 var SERVER = 'Google Sheets', TOOL = 'get_values';
 var RANGES = { cuentas: "'Cuentas al día'!A1:D18", prestamos: "'Préstamos'!A1:I60", pantalla: 'Pantalla!A1:F40' };
 var PALETTE = ['#2DD4BF','#FBBF24','#A78BFA','#60A5FA','#94A3B8','#F472B6','#4ADE80','#FB923C','#F87171','#38BDF8'];
-var TK_COLORS = { CASH:'#94A3B8', INTU:'#4ADE80', NFLX:'#F87171', ADBE:'#FB923C', GOOGL:'#38BDF8', NVDA:'#A3E635', MELI:'#FDE047', ASML:'#C084FC' };
+var TK_COLORS = { CASH:'#94A3B8', DEV:'#F59E0B', INTU:'#4ADE80', NFLX:'#F87171', ADBE:'#FB923C', GOOGL:'#38BDF8', NVDA:'#A3E635', MELI:'#FDE047', ASML:'#C084FC' };
 var TK_EXTRA = ['#F472B6','#2DD4BF','#E879F9','#FCD34D','#93C5FD'];
 var PARTS = { part_inv:{ name:'Inversión', color:'#4ADE80' }, part_liq:{ name:'Liquidez', color:'#7DD3FC' }, part_cob:{ name:'Por cobrar', color:'#F9A8D4' } };
 var SUBS = {
@@ -408,6 +408,7 @@ function rebuild(){
     if (!isNaN(num(kv.hapi_total_usd))) d.hapi.total = num(kv.hapi_total_usd);
     if (!isNaN(num(kv.hapi_mi_parte_usd))) d.hapi.mine = num(kv.hapi_mi_parte_usd);
     if (!isNaN(num(kv.hapi_efectivo_usd))) d.hapi.cash = num(kv.hapi_efectivo_usd);
+    d.hapi.dev = !isNaN(num(kv.hapi_devolucion_usd)) ? num(kv.hapi_devolucion_usd) : 0;   // retiros fallidos que Hapi debe devolver a la cuenta
     d.rend = { aporte: num(kv.hapi_aporte_matias_usd), base: kv.hapi_base_fecha ? String(kv.hapi_base_fecha) : '30/11', spy0: num(kv.spy_base), spy1: num(kv.spy_hoy), cm: num(kv.hapi_cuotas_matias), cp: num(kv.hapi_cuotas_padres) };
     if (kv.hapi_fecha) d.hapi.fecha = String(kv.hapi_fecha);
     if (kv.hapi_fecha_precios) d.hapi.fechaPrecios = String(kv.hapi_fecha_precios);
@@ -544,10 +545,12 @@ function update(fromAnim){
   var tks = d.hapi.pos.map(function(p, i){ return { sym:p[0], qty:p[1], ref:p[2], raw:p[1]*p[2], i:i, color: TK_COLORS[p[0]] || TK_EXTRA[i % TK_EXTRA.length] }; });
   var rawSum = tks.reduce(function(a,t){ return a+t.raw; }, 0) || 1;
   // Efectivo de la cuenta: el de Pantalla; si falta, lo que no explican las acciones
-  var cash = (d.hapi.cash != null && !isNaN(d.hapi.cash)) ? Math.max(0, d.hapi.cash) : Math.max(0, d.hapi.total - rawSum);
-  var enAcc = Math.max(0, d.hapi.total - cash);
+  var dev = Math.max(0, d.hapi.dev || 0);
+  var cash = (d.hapi.cash != null && !isNaN(d.hapi.cash)) ? Math.max(0, d.hapi.cash) : Math.max(0, d.hapi.total - rawSum - dev);
+  var enAcc = Math.max(0, d.hapi.total - cash - dev);
   tks.forEach(function(t){ t.value = t.raw / rawSum * enAcc; });
   if (cash > 0.005) tks.push({ sym:'CASH', cash:true, qty:0, ref:1, raw:cash, value:cash, i:tks.length, color:TK_COLORS.CASH });
+  if (dev > 0.005) tks.push({ sym:'DEV', cash:true, dev:true, qty:0, ref:1, raw:dev, value:dev, i:tks.length, color:TK_COLORS.DEV });
   tks.forEach(function(t){ t.on = S.tkEx.indexOf(t.sym) < 0; });
   var tkSum = tks.reduce(function(a,t){ return a + (t.on ? t.value : 0); }, 0);
   var tr = tks.slice().sort(function(a,b){ if (a.on!==b.on) return a.on?-1:1; if (b.value!==a.value) return b.value-a.value; return a.i-b.i; });
@@ -566,21 +569,21 @@ function update(fromAnim){
     b.style.top = (trank[t.sym]*52)+'px'; b.style.height = '50px'; b.style.background = t.on ? 'transparent' : '#0E131B';
     var svg = b.firstChild, col = t.on ? t.color : '#2A3342'; svg.firstChild.setAttribute('fill', col); svg.lastChild.setAttribute('fill', col); svg.lastChild.setAttribute('stroke', col);
     var t1 = b.querySelector('.t1'), t2 = b.querySelector('.t2'), pc = b.querySelector('.pc'), am = b.querySelector('.am');
-    t1.textContent = t.cash ? 'Efectivo' : t.sym; if (!t.cash && t.ref > 0) { var pxs = document.createElement('span'); pxs.className = 'px'; pxs.textContent = '$' + t.ref.toLocaleString('en-US', { minimumFractionDigits:2, maximumFractionDigits:2 }); t1.appendChild(pxs); } t1.style.fontWeight = '600'; t1.style.color = t.on ? '#F1F5F9' : '#4B5563';
-    t2.textContent = t.cash ? 'Para comprar' : qtyFmt(shown('tq_'+t.sym, t.qty*f)) + ' acciones'; t2.style.color = t.on ? '#94A3B8' : '#3A4352';
+    t1.textContent = t.dev ? 'En devolución' : t.cash ? 'Efectivo' : t.sym; if (!t.cash && t.ref > 0) { var pxs = document.createElement('span'); pxs.className = 'px'; pxs.textContent = '$' + t.ref.toLocaleString('en-US', { minimumFractionDigits:2, maximumFractionDigits:2 }); t1.appendChild(pxs); } t1.style.fontWeight = '600'; t1.style.color = t.on ? '#F1F5F9' : '#4B5563';
+    t2.textContent = t.dev ? 'Retiros fallidos · Hapi debe devolverlo' : t.cash ? 'Para comprar' : qtyFmt(shown('tq_'+t.sym, t.qty*f)) + ' acciones'; t2.style.color = t.on ? '#94A3B8' : '#3A4352';
     var p = shown('tp_'+t.sym, (t.on && tkSum>0) ? t.value/tkSum*100 : 0);
     pc.textContent = t.on ? p.toFixed(1)+' %' : '—'; pc.style.color = t.on ? '#94A3B8' : '#3A4352';
     am.textContent = usd(shown('tk_'+t.sym, t.value*f)); am.style.color = t.on ? '#F1F5F9' : '#4B5563';
     var nv = (t.on && !t.cash) ? nivelEstado(t.sym, t.ref) : null;   // aviso de nivel de venta / stop (precio de Google Finance)
     ['cerca','venta','aviso','stop'].forEach(function(k){ b.classList.toggle('nv-'+k, !!(nv && nv.est === k)); }); b.classList.toggle('nv', !!nv); if (nv) b.style.setProperty('--nc', nv.color);
     if (nv) { t1.style.color = nv.color; t2.textContent = ''; var sp = document.createElement('span'); sp.style.color = nv.color; sp.style.fontWeight = '600'; sp.textContent = nv.txt; t2.appendChild(sp); }
-    b.setAttribute('aria-label', (t.on?'Excluir ':'Incluir ')+(t.cash?'efectivo':t.sym));
+    b.setAttribute('aria-label', (t.on?'Excluir ':'Incluir ')+(t.dev?'dinero en devolución':t.cash?'efectivo':t.sym));
     var w = (t.on && tkSum>0) ? t.value/tkSum*100 : 0, left = 0, k;
     if (w > 0) { for (k=0;k<ton.length&&ton[k]!==t;k++) left += ton[k].value/tkSum*100; } else { for (k=0;k<ton.length&&ton[k].value>=t.value;k++) left += ton[k].value/tkSum*100; }
     var sg = node('tseg_'+t.sym, $('tkBar')); sg.style.left = left+'%'; sg.style.width = w+'%'; sg.style.background = t.color;
     sg.style.boxShadow = (w>0 && ton.length && ton[ton.length-1]!==t) ? 'inset -2px 0 0 #121821' : 'none';
   });
-  renderPie($('tkPie'), tks.slice().sort(function(a,b){ return (b.value-a.value) || (a.i-b.i); }).map(function(t){ return { key:t.sym, act:'tk', id:t.sym, color:t.color, pct: (t.on && tkSum>0) ? t.value/tkSum*100 : 0, label: (t.cash ? 'Efectivo' : t.sym) + ' · ' + usd(t.value*f) }; }));
+  renderPie($('tkPie'), tks.slice().sort(function(a,b){ return (b.value-a.value) || (a.i-b.i); }).map(function(t){ return { key:t.sym, act:'tk', id:t.sym, color:t.color, pct: (t.on && tkSum>0) ? t.value/tkSum*100 : 0, label: (t.dev ? 'En devolución' : t.cash ? 'Efectivo' : t.sym) + ' · ' + usd(t.value*f) }; }));
   renderRend(mine);
   $('hNote').textContent = (S.live ? 'Cotización en vivo de Google Finance (≈ 20 min de retraso)' : 'Valores del ' + d.hapi.fecha) + ' · TC S/ ' + TC.toFixed(3);
 
