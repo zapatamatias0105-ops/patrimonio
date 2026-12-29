@@ -382,7 +382,7 @@ function rebuild(){
       else if (l.indexOf('bbva') === 0 && l.indexOf('soles') >= 0) put('bbva_pen');
       else if (l.indexOf('bbva') === 0 && l.indexOf('dolares') >= 0) put('bbva_usd');
       else if (l === 'efectivo') put('ef');
-      else if (l.indexOf('tarjeta io') === 0) { if (!isNaN(v)) d.io = v; }
+      else if (l.indexOf('tarjeta io') === 0) { if (!isNaN(v)) { if (l.indexOf('dolares') >= 0) d.ioUsdS = v; else d.ioPen = v; d.io = (d.ioPen || 0) + (d.ioUsdS || 0); } }
       else if (l.indexOf('interbank') === 0 && l.indexOf('soles') >= 0) { d.ibPen = isNaN(v) ? 0 : v; }
       else if (l.indexOf('interbank') === 0 && l.indexOf('dolares') >= 0) { d.ibUsdS = isNaN(v) ? 0 : v; }
       else if (l.indexOf('fondos vias') === 0) { if (!isNaN(b)) d.viasPers = b; }
@@ -643,7 +643,7 @@ function renderSheet(){
       if (cob) {
         var p0 = d.prestamos.filter(function(p){ return p.fila === cob.fila; })[0] || { nombre:cob.nombre, monto:0 };
         var hace = new Date(Date.now() - 45 * 864e5);
-        var cands = S.movs.filter(function(m){ var f = fechaMov(m); return num(m.efecto) > 0 && m.tipo === 'Ingreso' && !/préstamo/i.test(m.detalle + m.nota) && (!f || f >= hace) && m.cuenta !== 'Tarjeta iO'; }).slice(0, 25);
+        var cands = S.movs.filter(function(m){ var f = fechaMov(m); return num(m.efecto) > 0 && m.tipo === 'Ingreso' && !/préstamo/i.test(m.detalle + m.nota) && (!f || f >= hace) && String(m.cuenta).indexOf('Tarjeta iO') !== 0; }).slice(0, 25);
         title = 'Cobro · ' + p0.nombre; hint = 'Pendiente: ' + fmt(p0.monto) + ' · ¿con qué operación le pagó?';
         body = '<label class="field">Monto cobrado<input id="cobMonto" type="number" inputmode="decimal" step="0.01" min="0" value="'+p0.monto.toFixed(2)+'"></label>' +
           '<span class="muted" style="font-size:12px;padding-top:6px">Elija el movimiento con que recibió el dinero (si es menor que el monto, se registra como cobro parcial por lo que diga el movimiento):</span>' +
@@ -770,7 +770,7 @@ function cicloDe(off){ var h = new Date(); h.setHours(0,0,0,0); var y = h.getFul
   return { ini: new Date(y, m - 1, 26), fin: new Date(y, m, 25), txt: '26/' + String(new Date(y, m - 1, 1).getMonth()+1).padStart(2,'0') + ' – 25/' + String(new Date(y, m, 1).getMonth()+1).padStart(2,'0') }; }
 function hojaIO(){
   var d = S.data, L = d.ioLinea || 1000, c = d.ioCiclo || {}, f = S.iof, cur = cicloDe(0);
-  var lista = S.movs.filter(function(m){ return m.cuenta === 'Tarjeta iO'; });
+  var lista = S.movs.filter(function(m){ return String(m.cuenta).indexOf('Tarjeta iO') === 0; });
   var rango = f.ciclo === 'todo' ? null : cicloDe(+f.ciclo);
   if (rango) lista = lista.filter(function(m){ var x = fechaMov(m); return x && x >= rango.ini && x <= rango.fin; });
   var esCompra = function(m){ return m.tipo === 'Gasto' && num(m.efecto) < 0; }, esPago = function(m){ return !esCompra(m) && num(m.efecto) > 0; };
@@ -780,7 +780,10 @@ function hojaIO(){
   var lim = new Date(h.getFullYear(), h.getMonth() + (h.getDate() > 12 ? 1 : 0), 12);
   var chip = function(grp, id, txt){ return '<button data-act="iof" data-grp="'+grp+'" data-id="'+id+'" aria-pressed="'+(f[grp]===id)+'">'+txt+'</button>'; };
   var fila = function(a, b, v, col){ return '<div class="irow"><span class="grow"><span style="font-size:14px;font-weight:500">'+a+'</span>'+(b?'<span class="muted" style="font-size:12px">'+b+'</span>':'')+'</span><span style="font-size:14px;font-weight:600'+(col?';color:'+col:'')+'">'+v+'</span></div>'; };
+  var TCi = d.tc || 3.5, dPen = d.ioPen || 0, dUsd = d.ioUsdS || 0;
   var b = fila('Deuda actual', 'Uso de la línea ' + (Math.abs(d.io)/L*100).toFixed(1) + ' % · disponible ' + fmt(L + d.io), fmt(d.io), '#FCA5A5') +
+    fila('· Deuda en soles', '', fmt(dPen), dPen < -0.004 ? '#FCA5A5' : '') +
+    fila('· Deuda en dólares', 'US$ ' + (Math.abs(dUsd)/TCi).toFixed(2) + ' al TC ' + TCi.toFixed(3), fmt(dUsd), dUsd < -0.004 ? '#FCA5A5' : '') +
     (consumo != null ? fila('Consumo del ciclo', (c.periodo || cur.txt) + ' · ' + (consumo/L*100).toFixed(1) + ' % de la línea' + (c.previo > 0 ? ' · incluye ' + fmt(c.previo) + ' anteriores al registro' : ''), fmt(consumo)) : '') +
     fila('Estado de cuenta (vence ' + String(lim.getDate()).padStart(2,'0') + '/' + String(lim.getMonth()+1).padStart(2,'0') + ')', 'Corte el 25 · pago hasta el 12 · lo comprado en este ciclo se paga el 12 del mes siguiente', estadoIO() > 0.009 ? 'Pendiente ' + fmt(estadoIO()) : 'Pagado ✓', estadoIO() > 0.009 ? '#FCA5A5' : '#86EFAC') +
     '<div class="hday">Movimientos de la tarjeta</div><div class="chips">' + chip('ciclo','0','Ciclo actual') + chip('ciclo','1','Ciclo anterior') + chip('ciclo','todo','Todo') + '</div>' +
@@ -811,9 +814,9 @@ function hojaGef(){
     '<span id="nvErr" style="font-size:12px;color:#FCA5A5;min-height:16px"></span><div class="btnrow"><button class="pri" data-act="gefOk">Registrar</button></div>';
   return { t: g.tipo === 'Ingreso' ? 'Efectivo recibido' : 'Gasto en efectivo', h: 'Efectivo registrado: ' + fmt(ef) + ' · anótelo apenas ocurra', b: b };
 }
-var CORTE_CAMPOS = [['yape','Yape','S/',''],['bcp_pen','BCP soles','S/',''],['bcp_usd','BCP dólares','US$',''],['bbva_pen','BBVA soles','S/',''],['bbva_usd','BBVA dólares','US$',''],['sip_deb','Sip · tarjeta de débito','S/',''],['sip_am','Sip · Ahorra Más','S/',''],['ef','Efectivo (cuéntelo)','S/',''],['io','Deuda de la tarjeta iO','S/','Lo que debe hoy, en positivo'],['ib_pen','Interbank soles (VIAS)','S/','Opcional'],['ib_usd','Interbank dólares (VIAS)','US$','Opcional']];
+var CORTE_CAMPOS = [['yape','Yape','S/',''],['bcp_pen','BCP soles','S/',''],['bcp_usd','BCP dólares','US$',''],['bbva_pen','BBVA soles','S/',''],['bbva_usd','BBVA dólares','US$',''],['sip_deb','Sip · tarjeta de débito','S/',''],['sip_am','Sip · Ahorra Más','S/',''],['ef','Efectivo (cuéntelo)','S/',''],['io','Deuda iO en soles','S/','Lo que debe hoy, en positivo'],['io_usd','Deuda iO en dólares','US$','En positivo'],['ib_pen','Interbank soles (VIAS)','S/','Opcional'],['ib_usd','Interbank dólares (VIAS)','US$','Opcional']];
 function estimadoCorte(k){ var d = S.data, TC = d.tc || 3.5;
-  return { yape:(d.subs.yape||0) + (d.viasPers||0), bcp_pen:d.subs.bcp_pen||0, bcp_usd:(d.subs.bcp_usd||0)/TC, bbva_pen:d.subs.bbva_pen||0, bbva_usd:(d.subs.bbva_usd||0)/TC, sip_deb:d.subs.sip_deb||0, sip_am:d.subs.sip_am||0, ef:d.subs.ef||0, io:Math.abs(Math.min(0, d.io||0)), ib_pen:d.ibPen||0, ib_usd:(d.ibUsdS||0)/TC }[k]; }
+  return { yape:(d.subs.yape||0) + (d.viasPers||0), bcp_pen:d.subs.bcp_pen||0, bcp_usd:(d.subs.bcp_usd||0)/TC, bbva_pen:d.subs.bbva_pen||0, bbva_usd:(d.subs.bbva_usd||0)/TC, sip_deb:d.subs.sip_deb||0, sip_am:d.subs.sip_am||0, ef:d.subs.ef||0, io:Math.abs(Math.min(0, d.ioPen != null ? d.ioPen : (d.io||0))), io_usd:Math.abs(Math.min(0, d.ioUsdS||0))/TC, ib_pen:d.ibPen||0, ib_usd:(d.ibUsdS||0)/TC }[k]; }
 function hojaCorte(){
   var r = S.corteRes, uc = S.corteInfo;
   if (r) {
@@ -926,7 +929,7 @@ function hojaMov(fila){
 function hojaDividir(m, total){
   var dv = S.div, suma = dv.partes.reduce(function(a,p){ return a + (parseFloat(p.monto) || 0); }, 0), su = total - suma;
   var hace = new Date(Date.now() - 21 * 864e5);
-  var ingresos = S.movs.filter(function(x){ var f = fechaMov(x); return num(x.efecto) > 0 && x.cuenta !== 'Tarjeta iO' && (!f || f >= hace); }).slice(0, 30);
+  var ingresos = S.movs.filter(function(x){ var f = fechaMov(x); return num(x.efecto) > 0 && String(x.cuenta).indexOf('Tarjeta iO') !== 0 && (!f || f >= hace); }).slice(0, 30);
   var b = '<div class="btnrow"><label class="field" style="flex-direction:row;align-items:center;gap:8px">Partes iguales entre<input id="divN" type="number" min="2" step="1" value="'+(dv.n||'')+'" placeholder="n" style="width:64px;height:38px"></label><button data-act="divIguales">Repartir</button></div>' +
     '<span class="muted" style="font-size:12px">«Entre» incluye a usted. Los céntimos sobrantes quedan en su parte.</span>' +
     dv.partes.map(function(p, i){

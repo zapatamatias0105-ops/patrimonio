@@ -350,7 +350,7 @@ function alertas_(ss) {
   const mov = ss.getSheetByName('Movimientos'), n = mov.getLastRow();
   let consumo = 0;
   if (n > 1) mov.getRange(2, 1, n - 1, 7).getValues().forEach(r => {
-    if (r[2] === 'Tarjeta iO' && r[3] === 'Gasto' && Number(r[6]) < 0 && r[0] instanceof Date && r[0] >= c.ini && r[0] <= c.fin) consumo += -Number(r[6]);
+    if (/^Tarjeta iO/.test(String(r[2])) && r[3] === 'Gasto' && Number(r[6]) < 0 && r[0] instanceof Date && r[0] >= c.ini && r[0] <= c.fin) consumo += -Number(r[6]);
   });
   // Compras del ciclo anteriores al inicio del registro automático (06/12/2026), estimadas en la hoja
   const previo = Number(kv['io_previo_' + c.id]) || 0;
@@ -387,7 +387,7 @@ function alertas_(ss) {
   }
   // Recordatorio de pago: 3 días antes y el mismo día, si queda deuda
   let deuda = 0;
-  ss.getSheetByName('Cuentas al día').getRange('A2:D14').getValues().forEach(r => { if (String(r[0]).toLowerCase().indexOf('tarjeta io') === 0) deuda = -Number(r[3]) || 0; });
+  ss.getSheetByName('Cuentas al día').getRange('A2:D14').getValues().forEach(r => { if (String(r[0]).toLowerCase().indexOf('tarjeta io') === 0) deuda += -Number(r[3]) || 0; });
   const dias = Math.ceil((c.pago - hoy) / 864e5);
   const estado = Math.max(0, Math.round((deuda - consumo) * 100) / 100);   // lo que queda del estado de cuenta anterior
   setClave_(ss, 'io_estado_pendiente', estado);
@@ -489,7 +489,7 @@ const LC = {
                'bbva.com.pe', 'netinterbank.com.pe', 'operaciones.agora.pe', 'no-reply@hapi.trade'],
   CTA: {
     yape: 'Yape', bcpPen: 'BCP \u2013 Cuenta digital soles', bcpUsd: 'BCP \u2013 Cuenta digital dólares',
-    sipDeb: 'Sip \u2013 Tarjeta de débito', io: 'Tarjeta iO', ibPen: 'Interbank \u2013 Cuenta simple soles',
+    sipDeb: 'Sip \u2013 Tarjeta de débito', io: 'Tarjeta iO', ioUsd: 'Tarjeta iO \u2013 dólares', ibPen: 'Interbank \u2013 Cuenta simple soles',
     ibUsd: 'Interbank \u2013 Cuenta simple dólares', hapi: 'Portafolio Hapi (expresado en S/)',
     bbvaPen: 'BBVA \u2013 Cuenta digital soles', nd: 'Por confirmar'
   }
@@ -861,12 +861,17 @@ function procesarMacroDroid_(ctx) {
     } else if (app.replace(/\s/g, '') === 'io' && /compra con tu Tarjeta iO/i.test(texto)) {
       // Consumo con la tarjeta iO: iO no envía correo, solo esta notificación
       const c = /por\s*S\/\s*([\d.,]+)\s+en\s+(.+?)\.?\s*$/i.exec(texto);
+      const cu = c ? null : /por\s*(?:US\$|USD|\$)\s*([\d.,]+)\s+en\s+(.+?)\.?\s*$/i.exec(texto);   // compra en dólares: va a la deuda en dólares
       const op = 'IO' + Utilities.formatDate(cuando, LC.ZONA, 'yyMMddHHmm');
-      if (c && !dup_(ctx, 'MacroDroid', op)) {
+      if (cu && !dup_(ctx, 'MacroDroid', op)) {
+        const usd = parseFloat(cu[1].replace(/,/g, '')), sol = Math.round(usd * (ctx.tc || 3.5) * 100) / 100;
+        fila_(ctx, cuando, CTA().ioUsd, 'Gasto', cu[2].trim() + ' (US$ ' + usd.toFixed(2) + ')', usd, -sol, 'MacroDroid', op, 'Auto · compra en dólares con tarjeta iO: monto US$ en F, equivalente en S/ en G');
+        nota = 'Auto · registrado como gasto en la deuda en dólares de la iO';
+      } else if (c && !dup_(ctx, 'MacroDroid', op)) {
         const monto = parseFloat(c[1].replace(/,/g, ''));
         fila_(ctx, cuando, CTA().io, 'Gasto', c[2].trim(), monto, -monto, 'MacroDroid', op, 'Auto · compra con tarjeta iO (notificación del celular)');
         nota = 'Auto · registrado como gasto en Tarjeta iO';
-      } else nota = c ? 'Duplicado' : 'Por revisar: compra iO sin monto legible';
+      } else nota = (c || cu) ? 'Duplicado' : 'Por revisar: compra iO sin monto legible';
     } else if (app.includes('interbank') && /(?:te plinearon|te pline[óo])\s*S\/\s*([\d.,]+)/i.test(texto)) {
       // Dos formatos: «Te plinearon S/ X» (sin nombre) y «Nombre Apellido te plineó S/X» (con nombre)
       const mm = /^(.*?)\s*(?:te plinearon|te pline[óo])\s*S\/\s*([\d.,]+)/i.exec(texto.trim());
@@ -968,7 +973,7 @@ function fotoDiaria_(ss) {
   ca.forEach(r => {
     const l = String(r[0]).toLowerCase(), v = Number(r[3]) || 0;
     if (/^(yape|bcp|sip|bbva|efectivo)/.test(l)) liq += v;
-    else if (l.indexOf('tarjeta io') === 0) io = v;
+    else if (l.indexOf('tarjeta io') === 0) io += v;   // deuda en soles + deuda en dólares (en S/)
     else if (l.indexOf('fondos vias') === 0) vias = Number(r[1]) || 0;
   });
   liq -= vias;
@@ -1295,7 +1300,7 @@ function ultimoCorte_() {
   return { fecha: Utilities.formatDate(r[0], LC.ZONA, 'dd/MM/yyyy HH:mm'), patLiq: r[13], patTotal: r[15], ingresos: r[16], gastoCalc: r[18], gastoReg: r[19], dif: r[20], pct: r[21] };
 }
 
-// s: { yape, bcp_pen, bcp_usd(US$), bbva_pen, bbva_usd(US$), sip_deb, sip_am, ef, io (deuda, positiva), ib_pen, ib_usd (US$) }
+// s: { yape, bcp_pen, bcp_usd(US$), bbva_pen, bbva_usd(US$), sip_deb, sip_am, ef, io (deuda en soles, positiva), io_usd (deuda en dólares, US$, positiva), ib_pen, ib_usd (US$) }
 function corte_(s) {
   if (!s || typeof s !== 'object') return { error: 'datos incompletos' };
   const campos = ['yape', 'bcp_pen', 'bcp_usd', 'bbva_pen', 'bbva_usd', 'sip_deb', 'sip_am', 'ef', 'io'];
@@ -1319,6 +1324,9 @@ function corte_(s) {
     else if (pend < -0.004) prest += pend;
   });
   prest = Math.round(prest * 100) / 100;
+  // Deuda iO: soles + dólares (Saldos guarda el total en soles; la parte en dólares queda en Pantalla)
+  const ioUsd = Math.max(0, Math.round((Number(s.io_usd) || 0) * 100) / 100);
+  const ioTot = Math.round((v.io + ioUsd * tc) * 100) / 100;
   // Fondos VIAS dentro de sus cuentas (antes de que el nuevo corte cambie la fórmula)
   let vias = 0;
   ss.getSheetByName('Cuentas al d\u00eda').getRange('A1:B20').getValues().forEach(r => { if (/^fondos vias/i.test(String(r[0]))) vias = Number(r[1]) || 0; });
@@ -1338,13 +1346,14 @@ function corte_(s) {
   });
   aportes = Math.round(aportes * 100) / 100;
   const f = n + 1;
-  sal.getRange(f, 1, 1, 22).setValues([[ahora, v.bcp_pen, v.bcp_usd, v.bbva_pen, v.bbva_usd, v.yape, v.sip_deb, v.sip_am, v.ef, tc, -v.io, prest, vias,
+  sal.getRange(f, 1, 1, 22).setValues([[ahora, v.bcp_pen, v.bcp_usd, v.bbva_pen, v.bbva_usd, v.yape, v.sip_deb, v.sip_am, v.ef, tc, -ioTot, prest, vias,
     '=IF(A' + f + '="","",B' + f + '+C' + f + '*J' + f + '+D' + f + '+E' + f + '*J' + f + '+F' + f + '+G' + f + '+H' + f + '+I' + f + '+K' + f + '+L' + f + '-M' + f + ')',
     hapiS, '=IF(A' + f + '="","",N' + f + '+O' + f + ')', ing, aportes,
     '=IF(A' + f + '="","",Q' + f + '-(N' + f + '-N' + n + ')-R' + f + ')',
     '=IF(A' + f + '="","",-SUMIFS(Movimientos!$G:$G,Movimientos!$D:$D,"Gasto",Movimientos!$A:$A,">"&A' + n + ',Movimientos!$A:$A,"<="&A' + f + '))',
     '=IF(A' + f + '="","",S' + f + '-T' + f + ')', '=IF(OR(A' + f + '="",Q' + f + '=0),"",S' + f + '/Q' + f + ')']]);
   sal.getRange(f, 1, 1, 22).setNumberFormats([sal.getRange(n, 1, 1, 22).getNumberFormats()[0]]);
+  setClave_(ss, 'io_usd_corte_usd', ioUsd);
   // Interbank (caja VIAS): saldo confirmado o, si no se dio, el estimado
   const vu = ss.getSheetByName('VIAS UPC'), stamp = Utilities.formatDate(ahora, LC.ZONA, 'dd/MM/yyyy HH:mm');
   const ibP = Number(s.ib_pen), ibU = Number(s.ib_usd);
