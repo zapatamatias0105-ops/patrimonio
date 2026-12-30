@@ -783,7 +783,7 @@ function hapi_(t, m, asunto, ctx) {
     if (usd) sumarClave_(ctx.ss, 'hapi_efectivo_usd', -usd);
     return 'hapi retiro';
   }
-  if (/suscripci[óo]n a Hapi Prime/i.test(asunto)) {
+  if (/suscripci[óo]n (?:a )?Hapi Prime/i.test(asunto)) {
     const usd = num_(/US\$?\s*([\d.,]+)/i, t) || 9.99;
     hoja.appendRow([f, 'Hapi Prime', '', '', '', usd, '', m.getId(), 'Costo de la cuenta (se reparte entre las partes)']);
     sumarClave_(ctx.ss, 'hapi_efectivo_usd', -usd);
