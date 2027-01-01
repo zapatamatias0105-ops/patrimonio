@@ -511,6 +511,7 @@ function procesarTodo_() {
     try { emparejarInterbank_(ctx.ss); } catch (e) { console.log('emparejar: ' + e.message); }
     try { alertas_(ctx.ss); } catch (e) { console.log('alertas: ' + e.message); }
     try { nivelesAcciones_(ctx.ss); } catch (e) { console.log('niveles: ' + e.message); }
+    try { avisosFlexiones_(ctx.ss); } catch (e) { console.log('flexiones: ' + e.message); }
   } finally {
     lock.releaseLock();
   }
@@ -1079,6 +1080,7 @@ function manejarApp_(d) {
     if (d.accion === 'vence') return json_(vence_(d.fila, d.fecha, d.devolver));
     if (d.accion === 'corte') return json_(corte_(d.s));
     if (d.accion === 'niveles') return json_(guardarNiveles_(d.filas));
+    if (d.accion === 'flexiones') return json_(flexiones_(d));
     return json_({ error: 'accion desconocida' });
   } finally {
     lock.releaseLock();
@@ -1368,12 +1370,103 @@ function corte_(s) {
   return { ok: true, fila: f, corte: ultimoCorte_(), anterior: { patLiq: prev[13], patTotal: prev[15] } };
 }
 
+// ───────────────────────── App «Flexiones 2027» (hojas «Flexiones» y «_flexiones») ─────────────────────────
+// Reto: el día n del año tocan n flexiones. Todo se acumula: lo que sobra adelanta los días siguientes.
+const FLEX = { AJ: { a1: true, h1: '18:00', a2: true, h2: '21:30', a3: true }, URL: 'https://zapatamatias0105-ops.github.io/flexiones/' };
+
+function hojaFlex_(ss) {
+  let h = ss.getSheetByName('Flexiones');
+  if (!h) { h = ss.insertSheet('Flexiones'); h.getRange('A:E').setNumberFormat('@'); h.appendRow(['Id', 'Fecha', 'Cantidad', 'Marca de tiempo', 'Ejercicio']); h.setFrozenRows(1); }
+  return h;
+}
+function confFlex_(ss) {
+  let h = ss.getSheetByName('_flexiones');
+  if (!h) { h = ss.insertSheet('_flexiones'); h.getRange('A1').setValue('{}'); h.hideSheet(); }
+  let o = {}; try { o = JSON.parse(h.getRange('A1').getValue()) || {}; } catch (e) {}
+  return { h: h, o: o, aj: Object.assign({}, FLEX.AJ, o.aj || {}) };
+}
+function filasFlex_(h) {
+  const n = h.getLastRow();
+  return n > 1 ? h.getRange(2, 1, n - 1, 5).getDisplayValues().filter(r => r[0]) : [];
+}
+function flexiones_(d) {
+  const ss = SpreadsheetApp.getActive(), h = hojaFlex_(ss), cf = confFlex_(ss);
+  // Versiones de prueba: la app envía su número; al subir, el progreso empieza de cero.
+  // Una copia antigua de la app (con un número menor) se rechaza para que no mezcle datos.
+  const pr = Number(d.prueba) || 0, act = Number(cf.o.prueba) || 0;
+  if (pr < act) return { error: 'version' };
+  if (pr > act) {
+    const n = h.getLastRow();
+    if (n > 1) h.getRange(2, 1, n - 1, 5).clearContent();
+    cf.o.prueba = pr; delete cf.o.u1; delete cf.o.u2; delete cf.o.u3;
+    cf.h.getRange('A1').setValue(JSON.stringify(cf.o));
+  }
+  if (d.ajustes) {
+    const a = d.ajustes, hora = x => /^([01]\d|2[0-3]):[0-5]\d$/.test(x);
+    if (!hora(a.h1) || !hora(a.h2)) return { error: 'hora inválida' };
+    cf.o.aj = cf.aj = { a1: !!a.a1, h1: a.h1, a2: !!a.a2, h2: a.h2, a3: !!a.a3 };
+    cf.h.getRange('A1').setValue(JSON.stringify(cf.o));
+  }
+  let filas = filasFlex_(h);
+  if (Array.isArray(d.ops) && d.ops.length) {
+    if (d.ops.length > 500) return { error: 'demasiados cambios' };
+    const mapa = new Map(filas.map(r => [r[0], r])), antes = h.getLastRow();
+    for (let i = 0; i < d.ops.length; i++) {
+      const o = d.ops[i] || {}, id = String(o.id || '');
+      if (!/^[a-z0-9]{6,40}$/.test(id)) return { error: 'id inválido' };
+      if (o.x) { mapa.delete(id); continue; }
+      if (!/^2027-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(o.d) || !(Number.isInteger(o.n) && o.n > 0 && o.n < 10000)) return { error: 'tanda inválida' };
+      mapa.set(id, [id, o.d, String(o.n), String(Number(o.t) || 0), 'flexiones']);
+    }
+    filas = Array.from(mapa.values());
+    // Primero se escribe y después se limpia lo que sobre: nunca queda la hoja vacía a medio camino
+    if (filas.length) h.getRange(2, 1, filas.length, 5).setNumberFormat('@').setValues(filas);
+    if (antes > filas.length + 1) h.getRange(filas.length + 2, 1, antes - filas.length - 1, 5).clearContent();
+  }
+  const series = {};
+  filas.forEach(r => { series[r[0]] = { d: r[1], n: Number(r[2]), t: Number(r[3]) }; });
+  return { ok: true, series: series, ajustes: cf.aj };
+}
+
+function avisosFlexiones_(ss) {
+  const h = ss.getSheetByName('Flexiones');
+  if (!h) return;
+  const ahora = new Date(), f = fechaLima_(ahora, 'yyyy-MM-dd'), hm = fechaLima_(ahora, 'HH:mm');
+  if (f.slice(0, 4) !== '2027') return;
+  const cf = confFlex_(ss), a = cf.aj, o = cf.o;
+  const toca1 = a.a1 && hm >= a.h1 && o.u1 !== f, toca2 = a.a2 && hm >= a.h2 && o.u2 !== f;
+  const domingo = fechaLima_(ahora, 'u') === '7', toca3 = a.a3 && domingo && hm >= '20:00' && o.u3 !== f;
+  if (!toca1 && !toca2 && !toca3) return;
+  const T = n => n * (n + 1) / 2, dia = s => Math.round((Date.parse(s + 'T00:00:00Z') - Date.parse('2026-12-31T00:00:00Z')) / 864e5);
+  const filas = filasFlex_(h).map(r => [dia(r[1]), Number(r[2]) || 0]);
+  const n = dia(f), total = filas.reduce((s, r) => s + r[1], 0), falta = T(n) - total;
+  const cub = Math.min(365, Math.floor((Math.sqrt(8 * total + 1) - 1) / 2 + 1e-9));
+  const hoy = filas.filter(r => r[0] === n).reduce((s, r) => s + r[1], 0);
+  const pct = x => (Math.round(x * 1000) / 10) + ' %', pie = '\n\nAnotar: ' + FLEX.URL + '\n\nJ.A.R.V.I.S.';
+  // La marca se guarda antes de enviar: es preferible perder un aviso que repetirlo cada 5 minutos
+  if (toca1) o.u1 = f; if (toca2) o.u2 = o.u1 = f; if (toca3) o.u3 = f;
+  cf.h.getRange('A1').setValue(JSON.stringify(o));
+  if ((toca1 || toca2) && falta > 0) {
+    const fl = falta === 1 ? 'falta 1 flexión' : 'faltan ' + falta + ' flexiones';
+    const atraso = falta > n ? ' Incluye ' + (falta - n) + ' de días anteriores.' : '';
+    aviso_(ss, toca2 ? 2 : 1, (toca2 ? 'Último aviso: ' : 'Flexiones: ') + fl + ' · día ' + n,
+      'Señor:\n\nPara estar al día ' + fl + '. La meta de hoy es ' + n + ' y lleva ' + hoy + ' hechas hoy.' + atraso + pie);
+  }
+  if (toca3) {
+    const s = filas.filter(r => r[0] > n - 7 && r[0] <= n).reduce((x, r) => x + r[1], 0), v = cub - n;
+    aviso_(ss, 1, 'Flexiones: resumen semanal · día ' + n,
+      'Señor:\n\nEsta semana hizo ' + s + ' flexiones. Lleva ' + total + ' en total, el ' + pct(total / 66795) + ' del objetivo del año. ' +
+      (v > 0 ? 'Tiene ' + v + (v === 1 ? ' día' : ' días') + ' de ventaja.' : v === 0 ? 'Está exactamente al día.' : 'Tiene ' + (-v) + (v === -1 ? ' día' : ' días') + ' por cubrir.') +
+      (n < 365 ? '\n\nLos próximos 7 días suman ' + (T(Math.min(365, n + 7)) - T(n)) + '.' : '') + pie);
+  }
+}
+
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
 
 return {
-  version: '2026-12-24.2',
+  version: '2027-01-01.1',
   doPost: doPost_,
   doGet: doGet_,
   procesarTodo: procesarTodo_,
