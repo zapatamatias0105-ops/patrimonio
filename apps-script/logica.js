@@ -1064,10 +1064,14 @@ function doGet_(e) {
 
 // Escritura: POST (texto plano con JSON). Código.gs deriva aquí los pedidos que traen "accion".
 function manejarApp_(d) {
-  if (!d || d.clave !== CONFIG.APP_CLAVE) return json_({ error: 'clave' });
+  // El compañero del reto entra con su invitación, que solo sirve para las flexiones
+  const invitado = !!(d && d.invitado);
+  if (invitado) { if (d.accion !== 'flexiones' || !esInvitadoFlex_(d.invitado)) return json_({ error: 'clave' }); }
+  else if (!d || d.clave !== CONFIG.APP_CLAVE) return json_({ error: 'clave' });
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(15000)) return json_({ error: 'ocupado' });
   try {
+    if (invitado) return json_(flexiones_(d, true));
     if (d.accion === 'ajustes') return json_(guardarAjustes_(d.v, d.t));
     if (d.accion === 'resolver') return json_(resolver_(d.fila, d.opcion));
     if (d.accion === 'cobro') return json_(cobro_(d.prestamo, d.monto, d.mov));
@@ -1080,7 +1084,7 @@ function manejarApp_(d) {
     if (d.accion === 'vence') return json_(vence_(d.fila, d.fecha, d.devolver));
     if (d.accion === 'corte') return json_(corte_(d.s));
     if (d.accion === 'niveles') return json_(guardarNiveles_(d.filas));
-    if (d.accion === 'flexiones') return json_(flexiones_(d));
+    if (d.accion === 'flexiones') return json_(flexiones_(d, false));
     return json_({ error: 'accion desconocida' });
   } finally {
     lock.releaseLock();
@@ -1374,9 +1378,10 @@ function corte_(s) {
 // Reto: el día n del año tocan n flexiones. Todo se acumula: lo que sobra adelanta los días siguientes.
 const FLEX = { AJ: { a1: true, h1: '18:00', a2: true, h2: '21:30', a3: true }, URL: 'https://zapatamatias0105-ops.github.io/flexiones/' };
 
-function hojaFlex_(ss) {
-  let h = ss.getSheetByName('Flexiones');
-  if (!h) { h = ss.insertSheet('Flexiones'); h.getRange('A:E').setNumberFormat('@'); h.appendRow(['Id', 'Fecha', 'Cantidad', 'Marca de tiempo', 'Ejercicio']); h.setFrozenRows(1); }
+function hojaFlex_(ss, amigo) {
+  const nombre = amigo ? 'Flexiones amigo' : 'Flexiones';
+  let h = ss.getSheetByName(nombre);
+  if (!h) { h = ss.insertSheet(nombre); h.getRange('A:E').setNumberFormat('@'); h.appendRow(['Id', 'Fecha', 'Cantidad', 'Marca de tiempo', 'Ejercicio']); h.setFrozenRows(1); }
   return h;
 }
 function confFlex_(ss) {
@@ -1389,19 +1394,45 @@ function filasFlex_(h) {
   const n = h.getLastRow();
   return n > 1 ? h.getRange(2, 1, n - 1, 5).getDisplayValues().filter(r => r[0]) : [];
 }
-function flexiones_(d) {
-  const ss = SpreadsheetApp.getActive(), h = hojaFlex_(ss), cf = confFlex_(ss);
+// Reto de a dos: en la configuración, duo = { c: código de invitación, yo: nombre del dueño, am: nombre del amigo }
+function esInvitadoFlex_(c) {
+  if (typeof c !== 'string' || !/^[0-9a-f]{64}$/.test(c)) return false;
+  const duo = confFlex_(SpreadsheetApp.getActive()).o.duo;
+  return !!(duo && duo.c && duo.c === c);
+}
+function porDiaFlex_(h) {
+  const o = {};
+  filasFlex_(h).forEach(r => { o[r[1]] = (o[r[1]] || 0) + (Number(r[2]) || 0); });
+  return o;
+}
+function flexiones_(d, invitado) {
+  const ss = SpreadsheetApp.getActive(), h = hojaFlex_(ss, invitado), cf = confFlex_(ss);
   // Versiones de prueba: la app envía su número; al subir, el progreso empieza de cero.
   // Una copia antigua de la app (con un número menor) se rechaza para que no mezcle datos.
   const pr = Number(d.prueba) || 0, act = Number(cf.o.prueba) || 0;
   if (pr < act) return { error: 'version' };
   if (pr > act) {
-    const n = h.getLastRow();
-    if (n > 1) h.getRange(2, 1, n - 1, 5).clearContent();
+    if (invitado) return { error: 'espera' }; // solo el dueño puede reiniciar el progreso
+    [h, ss.getSheetByName('Flexiones amigo')].forEach(x => {
+      const n = x ? x.getLastRow() : 0;
+      if (n > 1) x.getRange(2, 1, n - 1, 5).clearContent();
+    });
     cf.o.prueba = pr; delete cf.o.u1; delete cf.o.u2; delete cf.o.u3;
     cf.h.getRange('A1').setValue(JSON.stringify(cf.o));
   }
-  if (d.ajustes) {
+  const guarda = () => cf.h.getRange('A1').setValue(JSON.stringify(cf.o));
+  if (d.nombre != null) {
+    const nom = String(d.nombre).replace(/[<>\u0000-\u001f]/g, '').trim().slice(0, 20);
+    if (!nom) return { error: 'nombre inválido' };
+    cf.o.duo = cf.o.duo || {}; cf.o.duo[invitado ? 'am' : 'yo'] = nom; guarda();
+  }
+  if (d.invitar && !invitado) {
+    cf.o.duo = cf.o.duo || {};
+    // «nueva» anula la invitación anterior; lo que el amigo ya registró se conserva
+    if (!cf.o.duo.c || d.invitar === 'nueva') cf.o.duo.c = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '').toLowerCase();
+    guarda();
+  }
+  if (d.ajustes && !invitado) {
     const a = d.ajustes, hora = x => /^([01]\d|2[0-3]):[0-5]\d$/.test(x);
     if (!hora(a.h1) || !hora(a.h2)) return { error: 'hora inválida' };
     cf.o.aj = cf.aj = { a1: !!a.a1, h1: a.h1, a2: !!a.a2, h2: a.h2, a3: !!a.a3 };
@@ -1425,7 +1456,10 @@ function flexiones_(d) {
   }
   const series = {};
   filas.forEach(r => { series[r[0]] = { d: r[1], n: Number(r[2]), t: Number(r[3]) }; });
-  return { ok: true, series: series, ajustes: cf.aj };
+  const u = cf.o.duo || {}, hOtro = ss.getSheetByName(invitado ? 'Flexiones' : 'Flexiones amigo');
+  const duo = { activo: !!u.c, yo: (invitado ? u.am : u.yo) || '', otro: (invitado ? u.yo : u.am) || '', unido: !!(invitado || u.am), dias: u.c && hOtro ? porDiaFlex_(hOtro) : {} };
+  if (!invitado && u.c) duo.codigo = u.c;
+  return invitado ? { ok: true, series: series, duo: duo } : { ok: true, series: series, ajustes: cf.aj, duo: duo };
 }
 
 function avisosFlexiones_(ss) {
@@ -1466,7 +1500,7 @@ function json_(o) {
 }
 
 return {
-  version: '2027-01-01.1',
+  version: '2027-01-02.1',
   doPost: doPost_,
   doGet: doGet_,
   procesarTodo: procesarTodo_,
